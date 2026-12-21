@@ -212,8 +212,13 @@ fn add_field_if_absent(
     if db.table(table)?.schema.has_field(name) {
         return Ok(());
     }
-    db.add_field(table, name, type_spec, nullable)?;
-    Ok(())
+    crate::db::locked(db, |db| {
+        // Another process may have added it in the meantime
+        if !db.table(table)?.schema.has_field(name) {
+            db.add_field(table, name, type_spec, nullable)?;
+        }
+        Ok(())
+    })
 }
 
 /// Checks that the schema exists.

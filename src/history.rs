@@ -23,6 +23,7 @@ impl Default for UndoManager {
     }
 }
 
+/// Each execute, undo and redo runs under the write lock as one step.
 impl UndoManager {
     pub fn new() -> Self {
         Self::default()
@@ -37,7 +38,7 @@ impl UndoManager {
     }
 
     pub fn execute_command(&mut self, db: &mut Database, mut command: Box<dyn Command>) -> Result<()> {
-        command.execute(db)?;
+        crate::db::locked(db, |db| command.execute(db))?;
         if self.undo_stack.len() >= self.max_size {
             self.undo_stack.remove(0);
         }
@@ -50,7 +51,7 @@ impl UndoManager {
         let Some(mut command) = self.undo_stack.pop() else {
             return Ok(false);
         };
-        command.undo(db)?;
+        crate::db::locked(db, |db| command.undo(db))?;
         self.redo_stack.push(command);
         Ok(true)
     }
@@ -59,7 +60,7 @@ impl UndoManager {
         let Some(mut command) = self.redo_stack.pop() else {
             return Ok(false);
         };
-        command.redo(db)?;
+        crate::db::locked(db, |db| command.redo(db))?;
         self.undo_stack.push(command);
         Ok(true)
     }

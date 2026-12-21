@@ -279,18 +279,14 @@ impl App {
                     }
                 }
             }
-            if received {
-                // Reload the log written by the other thread so the in-memory state
-                // of the main thread is current.
-                if let Err(e) = self.db.refresh() {
-                    // eprintln would corrupt the alt-screen TUI, so show the error in the status line.
-                    let msg = format!("db refresh after background sync failed: {e}");
-                    self.status_message = Some(match self.status_message.take() {
-                        Some(prev) => format!("{prev} | {msg}"),
-                        None => msg,
-                    });
-                }
-                let _ = self.refresh_tasks();
+            // Show what the sync thread has written.
+            if received && let Err(e) = self.refresh_tasks() {
+                // eprintln would corrupt the alt-screen TUI, so show the error in the status line.
+                let msg = format!("db refresh after background sync failed: {e}");
+                self.status_message = Some(match self.status_message.take() {
+                    Some(prev) => format!("{prev} | {msg}"),
+                    None => msg,
+                });
             }
         }
     }
@@ -560,16 +556,17 @@ impl App {
                     };
                 }
                 KeyCode::Enter => {
-                    let result: anyhow::Result<()> = match choice {
-                        DeleteChoice::ThisDayOnly => {
-                            crate::db::add_recurrence_exception(&mut self.db, recurrence_id, &date)
-                                .and_then(|_| crate::db::delete_task(&mut self.db, task_id))
+                    let result = crate::db::locked(&mut self.db, |db| {
+                        match choice {
+                            DeleteChoice::ThisDayOnly => {
+                                crate::db::add_recurrence_exception(db, recurrence_id, &date)?
+                            }
+                            DeleteChoice::DeleteRule => {
+                                crate::db::delete_recurrence(db, recurrence_id)?
+                            }
                         }
-                        DeleteChoice::DeleteRule => {
-                            crate::db::delete_recurrence(&mut self.db, recurrence_id)
-                                .and_then(|_| crate::db::delete_task(&mut self.db, task_id))
-                        }
-                    }
+                        crate::db::delete_task(db, task_id)
+                    })
                     .and_then(|_| self.refresh_tasks())
                     .and_then(|_| self.refresh_recurrences());
 
@@ -1206,24 +1203,25 @@ impl App {
         let end_date = self.resolve_recurrence_end_date_for_submit(form)?;
 
         if let Some(recurrence_id) = form.editing_recurrence_id {
-            let rec = self
-                .recurrences
-                .iter()
-                .find(|r| r.id == recurrence_id)
-                .context("繰り返しルールが見つかりません")?;
-            crate::db::update_recurrence(
-                &mut self.db,
-                recurrence_id,
-                &rec.title,
-                &rec.category_id,
-                rec.duration_min,
-                rec.fixed_start,
-                pattern,
-                pattern_data.as_deref(),
-                &rec.start_date,
-                end_date.as_deref(),
-            )?;
-            let result = crate::recurrence::replace_future_tasks(&mut self.db, recurrence_id)?;
+            let result = crate::db::locked(&mut self.db, |db| {
+                let rec = crate::db::load_recurrences(db)?
+                    .into_iter()
+                    .find(|r| r.id == recurrence_id)
+                    .context("繰り返しルールが見つかりません")?;
+                crate::db::update_recurrence(
+                    db,
+                    recurrence_id,
+                    &rec.title,
+                    &rec.category_id,
+                    rec.duration_min,
+                    rec.fixed_start,
+                    pattern,
+                    pattern_data.as_deref(),
+                    &rec.start_date,
+                    end_date.as_deref(),
+                )?;
+                crate::recurrence::replace_future_tasks(db, recurrence_id)
+            })?;
             if result.deleted > 0 || result.inserted > 0 {
                 self.status_message = Some(format!(
                     "繰り返し更新: {}件削除, {}件生成",
@@ -1417,6 +1415,13 @@ impl App {
         };
         let Some(task) = source else {
             return;
+        };
+        let task = match self.reload_task(task.id) {
+            Ok(task) => task,
+            Err(err) => {
+                self.status_message = Some(err.to_string());
+                return;
+            }
         };
 
         let mut category_idx = 0;
@@ -1846,14 +1851,25 @@ impl App {
     }
 
     fn toggle_actual_for_selected(&mut self) -> anyhow::Result<()> {
-        let Some(task) = self.selected_task().cloned() else {
+        let Some(id) = self.selected_task().map(|t| t.id) else {
             return Ok(());
         };
+        let task = self.reload_task(id)?;
 
         let now_min = current_minutes();
         self.run_command(Box::new(ToggleActualCommand::new(&task, now_min)))?;
 
         Ok(())
+    }
+
+    /// The task as it is now: another process may have changed it since it was displayed.
+    fn reload_task(&mut self, id: i64) -> anyhow::Result<Task> {
+        self.db.refresh()?;
+        if let Some(task) = crate::db::load_task_by_id(&self.db, id)? {
+            return Ok(task);
+        }
+        self.refresh_tasks()?;
+        bail!("このタスクは既に削除されています")
     }
 
     fn run_command(&mut self, command: Box<dyn Command>) -> anyhow::Result<()> {
@@ -1883,7 +1899,9 @@ impl App {
         Ok(())
     }
 
+    /// Reads what other processes have written and rebuilds the displayed lists.
     fn refresh_tasks(&mut self) -> anyhow::Result<()> {
+        self.db.refresh()?;
         let start = NaiveDate::parse_from_str(&self.view_start_date, "%Y-%m-%d")
             .with_context(|| format!("日付形式が不正です: {}", self.view_start_date))?;
         self.day_tasks.clear();
@@ -3037,6 +3055,74 @@ mod tests {
             deadline: None,
             external_id: external_id.map(str::to_string),
         }
+    }
+
+    /// An app on a temp data dir, with a second handle like the ones the startup syncs and
+    /// other processes use. Keep the dir alive for the whole test.
+    fn app_with_other_handle() -> (tempfile::TempDir, App, Database) {
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: test-only. Every test sets a temp dir, so the user's config is never used.
+        unsafe { std::env::set_var("YTASKY_CONFIG_DIR", tmp.path().join("config")) };
+        std::fs::write(tmp.path().join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
+        let mut db = Database::open(tmp.path(), Some("test-tui")).unwrap();
+        crate::init::apply_schema(&mut db).unwrap();
+        let app = App::new(db).unwrap();
+        let other = Database::open(tmp.path(), Some("test-sync")).unwrap();
+        (tmp, app, other)
+    }
+
+    fn shown(app: &App) -> Vec<&str> {
+        app.cursor_tasks().iter().map(|t| t.title.as_str()).collect()
+    }
+
+    /// The TUI and its sync threads write through separate handles at the same time.
+    #[test]
+    fn tui_and_sync_keep_each_others_tasks() {
+        let (_tmp, mut app, mut sync) = app_with_other_handle();
+        let today = app.cursor_date().to_string();
+        let add = |title: &str| {
+            Box::new(AddScheduledTaskCommand::new(today.clone(), title.into(), "3".into(), 30, None, None))
+        };
+        crate::db::insert_task(&mut sync, &today, "sync1", "6", 30, None).unwrap();
+        app.run_command(add("tui1")).unwrap();
+        crate::db::insert_task(&mut sync, &today, "sync2", "6", 30, None).unwrap();
+        assert_eq!(shown(&app), ["sync1", "tui1"]);
+
+        // Undo removes the app's own task, not the one the other handle added last.
+        app.undo().unwrap();
+        assert_eq!(shown(&app), ["sync1", "sync2"]);
+        app.redo().unwrap();
+        assert_eq!(shown(&app), ["sync1", "sync2", "tui1"]);
+    }
+
+    /// The edit form and the start/done key use the task as it is now, not as displayed.
+    #[test]
+    fn tui_edits_start_from_the_current_task() {
+        let (_tmp, mut app, mut other) = app_with_other_handle();
+        let today = app.cursor_date().to_string();
+        let id = crate::db::insert_task(&mut other, &today, "old title", "3", 30, None).unwrap();
+        app.refresh_tasks().unwrap();
+        crate::db::update_task(&mut other, id, "new title", "3", 45, None).unwrap();
+        crate::db::update_actual(&mut other, id, Some(0), None).unwrap();
+
+        app.open_edit_task_form(FormTarget::Schedule);
+        let InputMode::TaskForm(form) = std::mem::replace(&mut app.input_mode, InputMode::Normal)
+        else {
+            panic!("no form");
+        };
+        assert_eq!((form.title.as_str(), form.duration_input.as_str()), ("new title", "45"));
+
+        // Started elsewhere at 00:00, so the key completes it instead of starting it again.
+        app.toggle_actual_for_selected().unwrap();
+        let task = crate::db::load_task_by_id(&app.db, id).unwrap().unwrap();
+        assert_eq!(task.actual_start, Some(0));
+        assert!(task.actual_end.is_some());
+
+        crate::db::delete_task(&mut other, id).unwrap();
+        app.open_edit_task_form(FormTarget::Schedule);
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.cursor_tasks().is_empty());
+        assert!(app.status_message.unwrap().contains("削除"));
     }
 
     #[test]

@@ -366,19 +366,22 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             fixed_start,
         } => {
             // Load the current values and update only the given fields
-            let task = db::load_task_by_id(db, id)?
-                .context("タスクが見つからない")?;
+            db::locked(db, |db| {
+                let task = db::load_task_by_id(db, id)?
+                    .context("タスクが見つからない")?;
 
-            let new_title = title.as_deref().unwrap_or(&task.title);
-            let new_category = category.as_deref().unwrap_or(&task.category_id);
-            let new_duration = duration.unwrap_or(task.duration_min);
-            let new_fixed = match &fixed_start {
-                Some(s) if s == "none" => None,
-                Some(s) => Some(parse_time(s)?),
-                None => task.fixed_start,
-            };
+                let new_title = title.as_deref().unwrap_or(&task.title);
+                let new_category = category.as_deref().unwrap_or(&task.category_id);
+                let new_duration = duration.unwrap_or(task.duration_min);
+                let new_fixed = match &fixed_start {
+                    Some(s) if s == "none" => None,
+                    Some(s) => Some(parse_time(s)?),
+                    None => task.fixed_start,
+                };
 
-            db::update_task(db, id, new_title, new_category, new_duration, new_fixed)?;
+                db::update_task(db, id, new_title, new_category, new_duration, new_fixed)?;
+                Ok(())
+            })?;
             print_json(&serde_json::json!({ "ok": true, "id": id }));
         }
         Commands::Delete { id } => {
@@ -396,12 +399,15 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
         }
         Commands::Done { id } => {
             let mins = current_minutes();
-            // Also set actual_start when it is not set yet
-            let current_start: Option<i32> = db::load_task_by_id(db, id)?
-                .context("タスクが見つからない")?
-                .actual_start;
-            let start = current_start.unwrap_or(mins);
-            db::update_actual(db, id, Some(start), Some(mins))?;
+            let start = db::locked(db, |db| {
+                // Also set actual_start when it is not set yet
+                let current_start: Option<i32> = db::load_task_by_id(db, id)?
+                    .context("タスクが見つからない")?
+                    .actual_start;
+                let start = current_start.unwrap_or(mins);
+                db::update_actual(db, id, Some(start), Some(mins))?;
+                Ok(start)
+            })?;
             print_json(&serde_json::json!({
                 "ok": true,
                 "id": id,
@@ -448,26 +454,29 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             duration,
             deadline,
         } => {
-            let task = db::load_task_by_id(db, id)?.context("タスクが見つからない")?;
+            db::locked(db, |db| {
+                let task = db::load_task_by_id(db, id)?.context("タスクが見つからない")?;
 
-            let new_title = title.as_deref().unwrap_or(&task.title);
-            let new_category = category.as_deref().unwrap_or(&task.category_id);
-            let new_duration = duration.unwrap_or(task.duration_min);
-            let new_deadline = match &deadline {
-                Some(s) if s == "none" => None,
-                Some(s) => Some(s.as_str()),
-                None => task.deadline.as_deref(),
-            };
+                let new_title = title.as_deref().unwrap_or(&task.title);
+                let new_category = category.as_deref().unwrap_or(&task.category_id);
+                let new_duration = duration.unwrap_or(task.duration_min);
+                let new_deadline = match &deadline {
+                    Some(s) if s == "none" => None,
+                    Some(s) => Some(s.as_str()),
+                    None => task.deadline.as_deref(),
+                };
 
-            db::update_task_with_deadline(
-                db,
-                id,
-                new_title,
-                new_category,
-                new_duration,
-                task.fixed_start,
-                new_deadline,
-            )?;
+                db::update_task_with_deadline(
+                    db,
+                    id,
+                    new_title,
+                    new_category,
+                    new_duration,
+                    task.fixed_start,
+                    new_deadline,
+                )?;
+                Ok(())
+            })?;
             print_json(&serde_json::json!({ "ok": true, "id": id }));
         }
         Commands::DeleteBacklog { id } => {
@@ -530,46 +539,49 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             start_date,
             end_date,
         } => {
-            let recurrences = db::load_recurrences(db)?;
-            let current = recurrences
-                .into_iter()
-                .find(|item| item.id == id)
-                .context("繰り返しルールが見つからない")?;
+            db::locked(db, |db| {
+                let recurrences = db::load_recurrences(db)?;
+                let current = recurrences
+                    .into_iter()
+                    .find(|item| item.id == id)
+                    .context("繰り返しルールが見つからない")?;
 
-            let new_title = title.unwrap_or(current.title);
-            let new_category = category.unwrap_or(current.category_id);
-            let new_duration = duration.unwrap_or(current.duration_min);
-            let new_fixed_start = match fixed_start.as_deref() {
-                Some("none") => None,
-                Some(s) => Some(parse_time(s)?),
-                None => current.fixed_start,
-            };
-            let new_pattern = pattern.unwrap_or(current.pattern);
-            let new_pattern_data = build_pattern_data_for_edit(
-                pattern_data.as_deref(),
-                interval.as_deref(),
-                setpos.as_deref(),
-                current.pattern_data.as_deref(),
-            )?;
-            let new_start_date = start_date.unwrap_or(current.start_date);
-            let new_end_date = match end_date.as_deref() {
-                Some("none") => None,
-                Some(date) => Some(date),
-                None => current.end_date.as_deref(),
-            };
+                let new_title = title.unwrap_or(current.title);
+                let new_category = category.unwrap_or(current.category_id);
+                let new_duration = duration.unwrap_or(current.duration_min);
+                let new_fixed_start = match fixed_start.as_deref() {
+                    Some("none") => None,
+                    Some(s) => Some(parse_time(s)?),
+                    None => current.fixed_start,
+                };
+                let new_pattern = pattern.unwrap_or(current.pattern);
+                let new_pattern_data = build_pattern_data_for_edit(
+                    pattern_data.as_deref(),
+                    interval.as_deref(),
+                    setpos.as_deref(),
+                    current.pattern_data.as_deref(),
+                )?;
+                let new_start_date = start_date.unwrap_or(current.start_date);
+                let new_end_date = match end_date.as_deref() {
+                    Some("none") => None,
+                    Some(date) => Some(date),
+                    None => current.end_date.as_deref(),
+                };
 
-            db::update_recurrence(
-                db,
-                id,
-                &new_title,
-                &new_category,
-                new_duration,
-                new_fixed_start,
-                &new_pattern,
-                new_pattern_data.as_deref(),
-                &new_start_date,
-                new_end_date,
-            )?;
+                db::update_recurrence(
+                    db,
+                    id,
+                    &new_title,
+                    &new_category,
+                    new_duration,
+                    new_fixed_start,
+                    &new_pattern,
+                    new_pattern_data.as_deref(),
+                    &new_start_date,
+                    new_end_date,
+                )?;
+                Ok(())
+            })?;
             print_json(&serde_json::json!({ "ok": true, "id": id }));
         }
         Commands::DeleteRecurrence { id } => {

@@ -273,6 +273,19 @@ pub struct ExpandResult {
 }
 
 pub fn expand_recurrences_to_horizon(db: &mut Database) -> Result<ExpandResult> {
+    let config = read_horizon()?;
+    let today = chrono::Local::now().date_naive();
+    if config.horizon_date >= today + chrono::Months::new(config.years_ahead * 12) {
+        return Ok(ExpandResult {
+            total_inserted: 0,
+            elapsed_ms: 0,
+        });
+    }
+    // The horizon is read again under the lock, so two processes never expand the same range
+    crate::db::locked(db, expand_recurrences_locked)
+}
+
+fn expand_recurrences_locked(db: &mut Database) -> Result<ExpandResult> {
     let start_time = std::time::Instant::now();
     let today = chrono::Local::now().date_naive();
     let config = read_horizon()?;
@@ -380,6 +393,10 @@ pub struct ReplaceResult {
 }
 
 pub fn replace_future_tasks(db: &mut Database, recurrence_id: i64) -> Result<ReplaceResult> {
+    crate::db::locked(db, |db| replace_future_tasks_locked(db, recurrence_id))
+}
+
+fn replace_future_tasks_locked(db: &mut Database, recurrence_id: i64) -> Result<ReplaceResult> {
     let today = chrono::Local::now().date_naive();
     let today_str = today.format("%Y-%m-%d").to_string();
     let config = read_horizon()?;

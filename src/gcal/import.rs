@@ -201,7 +201,6 @@ fn upsert_single_task(
     let duration = gtz::duration_minutes(start_dt, end_dt)?;
     let title = sanitize_text(event.summary.as_deref().unwrap_or("(無題)"));
     let ext = external_id(&opts.calendar_id, &event.id);
-    let exists = task_exists_by_external_id(db, &ext)?;
 
     let mut fields = vec![
         ("date".into(), gtz::date_to_string(date)),
@@ -213,13 +212,15 @@ fn upsert_single_task(
         ("is_backlog".into(), "0".into()),
         ("external_id".into(), ext.clone()),
     ];
-    if !exists {
-        fields.push(("sort_order".into(), "0".into()));
-    }
-
-    let (_id, inserted) = db
-        .upsert("tasks", "external_id", &ext, fields)
-        .context("tasks upsert 失敗")?;
+    let inserted = crate::db::locked(db, |db| {
+        if !task_exists_by_external_id(db, &ext)? {
+            fields.push(("sort_order".into(), "0".into()));
+        }
+        let (_id, inserted) = db
+            .upsert("tasks", "external_id", &ext, fields)
+            .context("tasks upsert 失敗")?;
+        Ok(inserted)
+    })?;
     if inserted {
         summary.created += 1;
     } else {
@@ -369,6 +370,25 @@ mod tests {
         // still one task
         let count = db.query("tasks", "| count").unwrap();
         assert!(count.contains("count=1"), "got {count}");
+    }
+
+    /// A manual import and the startup sync can handle the same event from two handles.
+    #[test]
+    fn two_handles_import_an_event_once() {
+        let (tmp, mut db) = setup_in_memory_db();
+        let mut other = Database::open(tmp.path(), Some("other")).unwrap();
+        let mut summary = ImportSummary::default();
+        let event = make_event(
+            "evt1",
+            "Meeting",
+            "2026-05-16T10:00:00+09:00",
+            "2026-05-16T10:30:00+09:00",
+        );
+        for db in [&mut db, &mut other] {
+            upsert_single_task(db, &event, &ImportOptions::default(), jst(), &mut summary).unwrap();
+        }
+        assert_eq!((summary.created, summary.updated), (1, 1));
+        assert_eq!(crate::db::load_tasks(&mut other, "2026-05-16").unwrap().len(), 1);
     }
 
     #[test]

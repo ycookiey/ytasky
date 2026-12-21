@@ -5,7 +5,7 @@ use rmcp::{
     handler::server::wrapper::Parameters, model::*, schemars, tool, tool_handler, tool_router,
 };
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use ybasey::Database;
 
 use crate::{db, model};
@@ -371,6 +371,22 @@ impl YtaskyMcpServer {
         }
     }
 
+    /// The database with everything other processes have written so far.
+    async fn db(&self) -> Result<RwLockWriteGuard<'_, Database>, McpError> {
+        let mut db = self.db.write().await;
+        db.refresh().map_err(|e| db_err(e.into()))?;
+        Ok(db)
+    }
+
+    /// Runs `f`, which reads a record and writes it back, as one step.
+    async fn edit<T>(
+        &self,
+        f: impl FnOnce(&mut Database) -> Result<T, McpError>,
+    ) -> Result<T, McpError> {
+        let mut db = self.db().await?;
+        db.with_write_lock(f).map_err(|e| db_err(e.into()))?
+    }
+
     #[tool(
         description = "List tasks for a given date. Returns all tasks with their IDs, times, durations, categories, and actual start/end times."
     )]
@@ -379,7 +395,7 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<ListTasksParams>,
     ) -> Result<CallToolResult, McpError> {
         let date = params.date.unwrap_or_else(today);
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         let tasks = db::load_tasks(&mut db, &date).map_err(db_err)?;
         ok_json(json!({ "date": date, "tasks": serialize_tasks(&tasks) }))
     }
@@ -393,7 +409,7 @@ impl YtaskyMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let date = params.date.unwrap_or_else(today);
         let fixed = params.fixed_start.map(|s| parse_time(&s)).transpose()?;
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         let id = db::insert_task(&mut db, &date, &params.title, &params.category, params.duration, fixed)
             .map_err(db_err)?;
         ok_json(json!({ "id": id, "date": date }))
@@ -406,22 +422,25 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<EditTaskParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
-        let task = db::load_task_by_id(&db, params.id)
-            .map_err(db_err)?
-            .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
+        self.edit(|db| {
+            let task = db::load_task_by_id(db, params.id)
+                .map_err(db_err)?
+                .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
 
-        let new_title = params.title.as_deref().unwrap_or(&task.title);
-        let new_category = params.category.as_deref().unwrap_or(&task.category_id);
-        let new_duration = params.duration.unwrap_or(task.duration_min);
-        let new_fixed = match &params.fixed_start {
-            Some(s) if s == "none" => None,
-            Some(s) => Some(parse_time(s)?),
-            None => task.fixed_start,
-        };
+            let new_title = params.title.as_deref().unwrap_or(&task.title);
+            let new_category = params.category.as_deref().unwrap_or(&task.category_id);
+            let new_duration = params.duration.unwrap_or(task.duration_min);
+            let new_fixed = match &params.fixed_start {
+                Some(s) if s == "none" => None,
+                Some(s) => Some(parse_time(s)?),
+                None => task.fixed_start,
+            };
 
-        db::update_task(&mut db, params.id, new_title, new_category, new_duration, new_fixed)
-            .map_err(db_err)?;
+            db::update_task(db, params.id, new_title, new_category, new_duration, new_fixed)
+                .map_err(db_err)?;
+            Ok(())
+        })
+        .await?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
 
@@ -430,7 +449,7 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<TaskIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::delete_task(&mut db, params.id).map_err(db_err)?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
@@ -441,7 +460,7 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<TaskIdParams>,
     ) -> Result<CallToolResult, McpError> {
         let mins = current_minutes();
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::update_actual(&mut db, params.id, Some(mins), None).map_err(db_err)?;
         ok_json(json!({
             "ok": true,
@@ -458,13 +477,17 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<TaskIdParams>,
     ) -> Result<CallToolResult, McpError> {
         let mins = current_minutes();
-        let mut db = self.db.write().await;
-        let current_start = db::load_task_by_id(&db, params.id)
-            .map_err(db_err)?
-            .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?
-            .actual_start;
-        let start = current_start.unwrap_or(mins);
-        db::update_actual(&mut db, params.id, Some(start), Some(mins)).map_err(db_err)?;
+        let start = self
+            .edit(|db| {
+                let current_start = db::load_task_by_id(db, params.id)
+                    .map_err(db_err)?
+                    .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?
+                    .actual_start;
+                let start = current_start.unwrap_or(mins);
+                db::update_actual(db, params.id, Some(start), Some(mins)).map_err(db_err)?;
+                Ok(start)
+            })
+            .await?;
         ok_json(json!({
             "ok": true,
             "id": params.id,
@@ -480,7 +503,7 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<MoveTaskParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::swap_sort_order(&mut db, params.id, params.swap_with).map_err(db_err)?;
         ok_json(json!({ "ok": true }))
     }
@@ -493,7 +516,7 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<ReportParams>,
     ) -> Result<CallToolResult, McpError> {
         let date = params.date.unwrap_or_else(today);
-        let db = self.db.read().await;
+        let db = self.db().await?;
         let by_cat = db::report_by_category(&db, &date).map_err(db_err)?;
         let by_title = db::report_by_title(&db, &date).map_err(db_err)?;
         ok_json(json!({
@@ -505,14 +528,14 @@ impl YtaskyMcpServer {
 
     #[tool(description = "List all categories.")]
     async fn list_categories(&self) -> Result<CallToolResult, McpError> {
-        let db = self.db.read().await;
+        let db = self.db().await?;
         let cats = db::load_categories(&db).map_err(db_err)?;
         ok_json(json!({ "categories": cats }))
     }
 
     #[tool(description = "List all backlog tasks ordered by deadline.")]
     async fn list_backlog(&self) -> Result<CallToolResult, McpError> {
-        let db = self.db.read().await;
+        let db = self.db().await?;
         let tasks = db::load_backlog_tasks(&db).map_err(db_err)?;
         ok_json(json!({ "tasks": serialize_tasks(&tasks) }))
     }
@@ -522,7 +545,7 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<AddBacklogParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         let id = db::insert_backlog_task(&mut db, &params.title, &params.category, params.duration, params.deadline.as_deref())
             .map_err(db_err)?;
         ok_json(json!({ "id": id }))
@@ -535,22 +558,25 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<EditBacklogParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
-        let task = db::load_task_by_id(&db, params.id)
-            .map_err(db_err)?
-            .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
+        self.edit(|db| {
+            let task = db::load_task_by_id(db, params.id)
+                .map_err(db_err)?
+                .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
 
-        let new_title = params.title.as_deref().unwrap_or(&task.title);
-        let new_category = params.category.as_deref().unwrap_or(&task.category_id);
-        let new_duration = params.duration.unwrap_or(task.duration_min);
-        let new_deadline = match &params.deadline {
-            Some(s) if s == "none" => None,
-            Some(s) => Some(s.as_str()),
-            None => task.deadline.as_deref(),
-        };
+            let new_title = params.title.as_deref().unwrap_or(&task.title);
+            let new_category = params.category.as_deref().unwrap_or(&task.category_id);
+            let new_duration = params.duration.unwrap_or(task.duration_min);
+            let new_deadline = match &params.deadline {
+                Some(s) if s == "none" => None,
+                Some(s) => Some(s.as_str()),
+                None => task.deadline.as_deref(),
+            };
 
-        db::update_task_with_deadline(&mut db, params.id, new_title, new_category, new_duration, task.fixed_start, new_deadline)
-            .map_err(db_err)?;
+            db::update_task_with_deadline(db, params.id, new_title, new_category, new_duration, task.fixed_start, new_deadline)
+                .map_err(db_err)?;
+            Ok(())
+        })
+        .await?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
 
@@ -559,7 +585,7 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<TaskIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::delete_task(&mut db, params.id).map_err(db_err)?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
@@ -572,7 +598,7 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<ScheduleBacklogParams>,
     ) -> Result<CallToolResult, McpError> {
         let date = params.date.unwrap_or_else(today);
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         match params.position {
             Some(pos) => db::insert_backlog_task_at(&mut db, params.id, &date, pos),
             None => db::append_backlog_task(&mut db, params.id, &date),
@@ -588,7 +614,7 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<ToBacklogParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::set_backlog_flag(&mut db, params.id, true).map_err(db_err)?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
@@ -606,7 +632,7 @@ impl YtaskyMcpServer {
             params.interval,
             params.setpos,
         )?;
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         let id = db::insert_recurrence(
             &mut db,
             &params.title,
@@ -629,48 +655,51 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<EditRecurrenceParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
-        let current = db::load_recurrences(&db)
-            .map_err(db_err)?
-            .into_iter()
-            .find(|item| item.id == params.id)
-            .ok_or_else(|| McpError::invalid_params("繰り返しルールが見つからない", None))?;
+        self.edit(|db| {
+            let current = db::load_recurrences(db)
+                .map_err(db_err)?
+                .into_iter()
+                .find(|item| item.id == params.id)
+                .ok_or_else(|| McpError::invalid_params("繰り返しルールが見つからない", None))?;
 
-        let new_title = params.title.unwrap_or(current.title);
-        let new_category = params.category.unwrap_or(current.category_id);
-        let new_duration = params.duration.unwrap_or(current.duration_min);
-        let new_fixed_start = match params.fixed_start.as_deref() {
-            Some("none") => None,
-            Some(s) => Some(parse_time(s)?),
-            None => current.fixed_start,
-        };
-        let new_pattern = params.pattern.unwrap_or(current.pattern);
-        let new_pattern_data = build_pattern_data_for_edit_mcp(
-            params.pattern_data.as_deref(),
-            params.interval.as_deref(),
-            params.setpos.as_deref(),
-            current.pattern_data.as_deref(),
-        )?;
-        let new_start_date = params.start_date.unwrap_or(current.start_date);
-        let new_end_date = match params.end_date.as_deref() {
-            Some("none") => None,
-            Some(date) => Some(date),
-            None => current.end_date.as_deref(),
-        };
+            let new_title = params.title.unwrap_or(current.title);
+            let new_category = params.category.unwrap_or(current.category_id);
+            let new_duration = params.duration.unwrap_or(current.duration_min);
+            let new_fixed_start = match params.fixed_start.as_deref() {
+                Some("none") => None,
+                Some(s) => Some(parse_time(s)?),
+                None => current.fixed_start,
+            };
+            let new_pattern = params.pattern.unwrap_or(current.pattern);
+            let new_pattern_data = build_pattern_data_for_edit_mcp(
+                params.pattern_data.as_deref(),
+                params.interval.as_deref(),
+                params.setpos.as_deref(),
+                current.pattern_data.as_deref(),
+            )?;
+            let new_start_date = params.start_date.unwrap_or(current.start_date);
+            let new_end_date = match params.end_date.as_deref() {
+                Some("none") => None,
+                Some(date) => Some(date),
+                None => current.end_date.as_deref(),
+            };
 
-        db::update_recurrence(
-            &mut db,
-            params.id,
-            &new_title,
-            &new_category,
-            new_duration,
-            new_fixed_start,
-            &new_pattern,
-            new_pattern_data.as_deref(),
-            &new_start_date,
-            new_end_date,
-        )
-        .map_err(db_err)?;
+            db::update_recurrence(
+                db,
+                params.id,
+                &new_title,
+                &new_category,
+                new_duration,
+                new_fixed_start,
+                &new_pattern,
+                new_pattern_data.as_deref(),
+                &new_start_date,
+                new_end_date,
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+        .await?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
 
@@ -679,14 +708,14 @@ impl YtaskyMcpServer {
         &self,
         Parameters(params): Parameters<RecurrenceIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut db = self.db.write().await;
+        let mut db = self.db().await?;
         db::delete_recurrence(&mut db, params.id).map_err(db_err)?;
         ok_json(json!({ "ok": true, "id": params.id }))
     }
 
     #[tool(description = "List all recurrence rules.")]
     async fn list_recurrences(&self) -> Result<CallToolResult, McpError> {
-        let db = self.db.read().await;
+        let db = self.db().await?;
         let recurrences = db::load_recurrences(&db).map_err(db_err)?;
         ok_json(json!({ "recurrences": recurrences }))
     }
@@ -697,7 +726,7 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<HistoryParams>,
     ) -> Result<CallToolResult, McpError> {
         let limit = params.limit.unwrap_or(20);
-        let db = self.db.read().await;
+        let db = self.db().await?;
         let entries = db::query_history(&db, params.table.as_deref(), limit).map_err(db_err)?;
         ok_json(json!({ "entries": entries }))
     }
@@ -726,7 +755,7 @@ impl YtaskyMcpServer {
                 calendar_id: params.calendar_id.unwrap_or_else(|| "primary".into()),
                 category_id: params.category.unwrap_or_else(|| "6".into()),
             };
-            let mut db = self.db.write().await;
+            let mut db = self.db().await?;
             let summary =
                 crate::gcal::import::import_range(&mut db, from, to, &opts).map_err(db_err)?;
             ok_json(json!({
@@ -777,7 +806,7 @@ impl YtaskyMcpServer {
             let opts = crate::github::import::ImportOptions {
                 category_id: params.category.unwrap_or_else(|| "3".into()),
             };
-            let mut db = self.db.write().await;
+            let mut db = self.db().await?;
             let summary =
                 crate::github::import::import_queries(&mut db, &queries, &opts).map_err(db_err)?;
             ok_json(json!({

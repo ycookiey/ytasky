@@ -8,6 +8,19 @@ use ybasey::{Database, NewRecord, Op};
 /// Date stored for backlog tasks. A `date` field rejects a non-date marker such as "__backlog__".
 const BACKLOG_DATE: &str = "9999-12-31";
 
+// ---- Write lock -----------------------------------------------------------------
+
+/// Runs `f` as one step: it reads the current data, and no other process writes until
+/// it returns. Every sequence that reads and then writes goes through this, since the
+/// TUI, its sync threads, the MCP servers and the CLI all write to the same files.
+/// Calls nest. Do not wait for the network inside.
+pub fn locked<T>(
+    db: &mut Database,
+    f: impl FnOnce(&mut Database) -> Result<T>,
+) -> Result<T> {
+    db.with_write_lock(f)?
+}
+
 // ---- Value -> primitive helpers -------------------------------------------------
 
 fn get_int(r: &ybasey::engine::Record, field: &str) -> i64 {
@@ -203,6 +216,19 @@ fn shift_sort_orders_at_or_after(
 /// When a day's fixed tasks are not in time order, moves only the fixed tasks into
 /// time order. Tasks without a fixed time keep their sort_order slots.
 fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
+    if fixed_time_order_ops(db, date)?.is_empty() {
+        return Ok(()); // the usual case, without the write lock
+    }
+    locked(db, |db| {
+        let ops = fixed_time_order_ops(db, date)?;
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(())
+    })
+}
+
+fn fixed_time_order_ops(db: &Database, date: &str) -> Result<Vec<Op>> {
     let table = db.table("tasks")?;
     let mut tasks: Vec<crate::model::Task> = table
         .list()
@@ -211,7 +237,7 @@ fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
         .filter(|t| t.date == date && !t.is_backlog)
         .collect();
     if tasks.len() < 2 {
-        return Ok(());
+        return Ok(Vec::new());
     }
     tasks.sort_by_key(|t| t.sort_order);
 
@@ -219,7 +245,7 @@ fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
     let fixed_by_sort: Vec<&crate::model::Task> =
         tasks.iter().filter(|t| t.fixed_start.is_some()).collect();
     if fixed_by_sort.len() < 2 {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // The same tasks in time order
@@ -231,7 +257,7 @@ fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
         .zip(fixed_by_time.iter())
         .all(|(a, b)| a.id == b.id);
     if already_ok {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // Slots (positions in the current order) held by fixed tasks
@@ -253,7 +279,7 @@ fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
         id_to_new_sort.insert(*id, i as i32);
     }
 
-    let ops: Vec<Op> = tasks
+    Ok(tasks
         .iter()
         .filter_map(|t| {
             let new_sort = *id_to_new_sort.get(&t.id)?;
@@ -266,11 +292,7 @@ fn normalize_fixed_tasks_by_time(db: &mut Database, date: &str) -> Result<()> {
                 None
             }
         })
-        .collect();
-    if !ops.is_empty() {
-        db.batch("tasks", ops)?;
-    }
-    Ok(())
+        .collect())
 }
 
 /// Relocates the edited task: closes the gap it leaves, computes the new insert
@@ -330,19 +352,23 @@ pub fn snapshot_sort_orders(db: &Database, date: &str) -> Result<Vec<(i64, i32)>
 }
 
 /// Writes back a snapshot of (id, sort_order) pairs, for undo.
+/// Tasks deleted since the snapshot, for example by another process, are skipped.
 pub fn apply_sort_orders(db: &mut Database, pairs: &[(i64, i32)]) -> Result<()> {
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let ops: Vec<Op> = pairs
-        .iter()
-        .map(|&(id, sort)| Op::Update {
-            id: id as u64,
-            fields: vec![("sort_order".into(), sort.to_string())],
-        })
-        .collect();
-    db.batch("tasks", ops)?;
-    Ok(())
+    locked(db, |db| {
+        let table = db.table("tasks")?;
+        let ops: Vec<Op> = pairs
+            .iter()
+            .filter(|&&(id, _)| table.get(id as u64).is_ok())
+            .map(|&(id, sort)| Op::Update {
+                id: id as u64,
+                fields: vec![("sort_order".into(), sort.to_string())],
+            })
+            .collect();
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(())
+    })
 }
 
 /// Whether the task keeps the same rank among the day's fixed tasks after the edit.
@@ -388,59 +414,63 @@ fn next_sort_order_for_backlog(db: &Database) -> Result<i32> {
 // ---- Normalize helpers ----------------------------------------------------------
 
 fn normalize_sort_order(db: &mut Database, date: &str) -> Result<()> {
-    let table = db.table("tasks")?;
-    let mut pairs: Vec<(u64, i32)> = table
-        .list()
-        .iter()
-        .map(|r| record_to_task(r))
-        .filter(|t| t.date == date && !t.is_backlog)
-        .map(|t| (t.id as u64, t.sort_order))
-        .collect();
-    pairs.sort_by_key(|&(id, sort)| (sort, id));
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let ops: Vec<Op> = pairs
-        .iter()
-        .enumerate()
-        .filter(|(idx, (_, sort))| *sort != *idx as i32)
-        .map(|(idx, &(id, _))| Op::Update {
-            id,
-            fields: vec![("sort_order".into(), idx.to_string())],
-        })
-        .collect();
-    if !ops.is_empty() {
-        db.batch("tasks", ops)?;
-    }
-    Ok(())
+    locked(db, |db| {
+        let table = db.table("tasks")?;
+        let mut pairs: Vec<(u64, i32)> = table
+            .list()
+            .iter()
+            .map(|r| record_to_task(r))
+            .filter(|t| t.date == date && !t.is_backlog)
+            .map(|t| (t.id as u64, t.sort_order))
+            .collect();
+        pairs.sort_by_key(|&(id, sort)| (sort, id));
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let ops: Vec<Op> = pairs
+            .iter()
+            .enumerate()
+            .filter(|(idx, (_, sort))| *sort != *idx as i32)
+            .map(|(idx, &(id, _))| Op::Update {
+                id,
+                fields: vec![("sort_order".into(), idx.to_string())],
+            })
+            .collect();
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(())
+    })
 }
 
 fn normalize_backlog_sort_order(db: &mut Database) -> Result<()> {
-    let table = db.table("tasks")?;
-    let mut pairs: Vec<(u64, i32)> = table
-        .list()
-        .iter()
-        .map(|r| record_to_task(r))
-        .filter(|t| t.is_backlog)
-        .map(|t| (t.id as u64, t.sort_order))
-        .collect();
-    pairs.sort_by_key(|&(id, sort)| (sort, id));
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let ops: Vec<Op> = pairs
-        .iter()
-        .enumerate()
-        .filter(|(idx, (_, sort))| *sort != *idx as i32)
-        .map(|(idx, &(id, _))| Op::Update {
-            id,
-            fields: vec![("sort_order".into(), idx.to_string())],
-        })
-        .collect();
-    if !ops.is_empty() {
-        db.batch("tasks", ops)?;
-    }
-    Ok(())
+    locked(db, |db| {
+        let table = db.table("tasks")?;
+        let mut pairs: Vec<(u64, i32)> = table
+            .list()
+            .iter()
+            .map(|r| record_to_task(r))
+            .filter(|t| t.is_backlog)
+            .map(|t| (t.id as u64, t.sort_order))
+            .collect();
+        pairs.sort_by_key(|&(id, sort)| (sort, id));
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let ops: Vec<Op> = pairs
+            .iter()
+            .enumerate()
+            .filter(|(idx, (_, sort))| *sort != *idx as i32)
+            .map(|(idx, &(id, _))| Op::Update {
+                id,
+                fields: vec![("sort_order".into(), idx.to_string())],
+            })
+            .collect();
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(())
+    })
 }
 
 // ---- Data directory -------------------------------------------------------------
@@ -571,30 +601,32 @@ pub fn insert_task_with_deadline(
     fixed_start: Option<i32>,
     deadline: Option<&str>,
 ) -> Result<i64> {
-    // Put existing fixed tasks back in time order before computing the position
-    normalize_fixed_tasks_by_time(db, date)?;
+    locked(db, |db| {
+        // Put existing fixed tasks back in time order before computing the position
+        normalize_fixed_tasks_by_time(db, date)?;
 
-    let target_sort = compute_insert_sort_order(db, date, fixed_start, None)?;
-    shift_sort_orders_at_or_after(db, date, target_sort, None)?;
+        let target_sort = compute_insert_sort_order(db, date, fixed_start, None)?;
+        shift_sort_orders_at_or_after(db, date, target_sort, None)?;
 
-    let mut fields = vec![
-        ("date".into(), date.into()),
-        ("title".into(), title.into()),
-        ("category_id".into(), category_id.into()),
-        ("duration_min".into(), duration_min.to_string()),
-        ("status".into(), "todo".into()),
-        ("sort_order".into(), target_sort.to_string()),
-        ("is_backlog".into(), "0".into()),
-    ];
-    if let Some(fs) = fixed_start {
-        fields.push(("fixed_start".into(), fs.to_string()));
-    }
-    if let Some(dl) = deadline {
-        fields.push(("deadline".into(), dl.into()));
-    }
-    let id = db.insert("tasks", NewRecord::from(fields))?;
-    normalize_sort_order(db, date)?;
-    Ok(id as i64)
+        let mut fields = vec![
+            ("date".into(), date.into()),
+            ("title".into(), title.into()),
+            ("category_id".into(), category_id.into()),
+            ("duration_min".into(), duration_min.to_string()),
+            ("status".into(), "todo".into()),
+            ("sort_order".into(), target_sort.to_string()),
+            ("is_backlog".into(), "0".into()),
+        ];
+        if let Some(fs) = fixed_start {
+            fields.push(("fixed_start".into(), fs.to_string()));
+        }
+        if let Some(dl) = deadline {
+            fields.push(("deadline".into(), dl.into()));
+        }
+        let id = db.insert("tasks", NewRecord::from(fields))?;
+        normalize_sort_order(db, date)?;
+        Ok(id as i64)
+    })
 }
 
 /// Updates a task, keeping its current deadline.
@@ -606,19 +638,21 @@ pub fn update_task(
     duration_min: i32,
     fixed_start: Option<i32>,
 ) -> Result<()> {
-    let current_deadline = match db.table("tasks")?.get(id as u64) {
-        Ok(r) => get_opt_str(r, "deadline"),
-        Err(_) => None,
-    };
-    update_task_with_deadline(
-        db,
-        id,
-        title,
-        category_id,
-        duration_min,
-        fixed_start,
-        current_deadline.as_deref(),
-    )
+    locked(db, |db| {
+        let current_deadline = match db.table("tasks")?.get(id as u64) {
+            Ok(r) => get_opt_str(r, "deadline"),
+            Err(_) => None,
+        };
+        update_task_with_deadline(
+            db,
+            id,
+            title,
+            category_id,
+            duration_min,
+            fixed_start,
+            current_deadline.as_deref(),
+        )
+    })
 }
 
 pub fn update_task_with_deadline(
@@ -630,45 +664,47 @@ pub fn update_task_with_deadline(
     fixed_start: Option<i32>,
     deadline: Option<&str>,
 ) -> Result<()> {
-    let before = load_task_by_id(db, id)?
-        .context("編集対象タスクが見つかりません")?;
-    let date = before.date.clone();
-    let fixed_changed = before.fixed_start != fixed_start;
+    locked(db, |db| {
+        let before = load_task_by_id(db, id)?
+            .context("編集対象タスクが見つかりません")?;
+        let date = before.date.clone();
+        let fixed_changed = before.fixed_start != fixed_start;
 
-    let mut fields = vec![
-        ("title".into(), title.into()),
-        ("category_id".into(), category_id.into()),
-        ("duration_min".into(), duration_min.to_string()),
-    ];
-    match fixed_start {
-        Some(fs) => fields.push(("fixed_start".into(), fs.to_string())),
-        None => fields.push(("fixed_start".into(), "_".into())),
-    }
-    match deadline {
-        Some(dl) => fields.push(("deadline".into(), dl.into())),
-        None => fields.push(("deadline".into(), "_".into())),
-    }
-
-    let mut should_relocate = false;
-    if fixed_changed && !before.is_backlog {
-        // If the task keeps its rank among the fixed tasks, keep its sort_order
-        let unchanged =
-            fixed_position_unchanged(db, id, &date, before.fixed_start, fixed_start)?;
-        if !unchanged {
-            should_relocate = true;
+        let mut fields = vec![
+            ("title".into(), title.into()),
+            ("category_id".into(), category_id.into()),
+            ("duration_min".into(), duration_min.to_string()),
+        ];
+        match fixed_start {
+            Some(fs) => fields.push(("fixed_start".into(), fs.to_string())),
+            None => fields.push(("fixed_start".into(), "_".into())),
         }
-    }
+        match deadline {
+            Some(dl) => fields.push(("deadline".into(), dl.into())),
+            None => fields.push(("deadline".into(), "_".into())),
+        }
 
-    if should_relocate {
-        let new_sort = relocate_task_for_fixed_change(db, id, &date, fixed_start)?;
-        fields.push(("sort_order".into(), new_sort.to_string()));
-    }
+        let mut should_relocate = false;
+        if fixed_changed && !before.is_backlog {
+            // If the task keeps its rank among the fixed tasks, keep its sort_order
+            let unchanged =
+                fixed_position_unchanged(db, id, &date, before.fixed_start, fixed_start)?;
+            if !unchanged {
+                should_relocate = true;
+            }
+        }
 
-    db.update("tasks", id as u64, fields)?;
-    if should_relocate {
-        normalize_sort_order(db, &date)?;
-    }
-    Ok(())
+        if should_relocate {
+            let new_sort = relocate_task_for_fixed_change(db, id, &date, fixed_start)?;
+            fields.push(("sort_order".into(), new_sort.to_string()));
+        }
+
+        db.update("tasks", id as u64, fields)?;
+        if should_relocate {
+            normalize_sort_order(db, &date)?;
+        }
+        Ok(())
+    })
 }
 
 /// For undo/redo: rewrites the fields only, without relocating any task.
@@ -699,16 +735,18 @@ pub fn update_task_fields_only(
 }
 
 pub fn delete_task(db: &mut Database, id: i64) -> Result<()> {
-    let pos = load_task_position(db, id)?;
-    db.delete("tasks", id as u64)?;
-    if let Some((date, _, is_backlog)) = pos {
-        if is_backlog {
-            normalize_backlog_sort_order(db)?;
-        } else {
-            normalize_sort_order(db, &date)?;
+    locked(db, |db| {
+        let pos = load_task_position(db, id)?;
+        db.delete("tasks", id as u64)?;
+        if let Some((date, _, is_backlog)) = pos {
+            if is_backlog {
+                normalize_backlog_sort_order(db)?;
+            } else {
+                normalize_sort_order(db, &date)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn update_actual(
@@ -744,21 +782,23 @@ pub fn insert_backlog_task(
     duration_min: i32,
     deadline: Option<&str>,
 ) -> Result<i64> {
-    let sort_order = next_sort_order_for_backlog(db)?;
-    let mut fields = vec![
-        ("date".into(), BACKLOG_DATE.into()),
-        ("title".into(), title.into()),
-        ("category_id".into(), category_id.into()),
-        ("duration_min".into(), duration_min.to_string()),
-        ("status".into(), "todo".into()),
-        ("sort_order".into(), sort_order.to_string()),
-        ("is_backlog".into(), "1".into()),
-    ];
-    if let Some(dl) = deadline {
-        fields.push(("deadline".into(), dl.into()));
-    }
-    let id = db.insert("tasks", NewRecord::from(fields))?;
-    Ok(id as i64)
+    locked(db, |db| {
+        let sort_order = next_sort_order_for_backlog(db)?;
+        let mut fields = vec![
+            ("date".into(), BACKLOG_DATE.into()),
+            ("title".into(), title.into()),
+            ("category_id".into(), category_id.into()),
+            ("duration_min".into(), duration_min.to_string()),
+            ("status".into(), "todo".into()),
+            ("sort_order".into(), sort_order.to_string()),
+            ("is_backlog".into(), "1".into()),
+        ];
+        if let Some(dl) = deadline {
+            fields.push(("deadline".into(), dl.into()));
+        }
+        let id = db.insert("tasks", NewRecord::from(fields))?;
+        Ok(id as i64)
+    })
 }
 
 /// Id of the task with the given external_id, used by imports to find duplicates.
@@ -781,22 +821,24 @@ pub fn insert_backlog_task_imported(
     deadline: Option<&str>,
     external_id: &str,
 ) -> Result<i64> {
-    let sort_order = next_sort_order_for_backlog(db)?;
-    let mut fields = vec![
-        ("date".into(), BACKLOG_DATE.into()),
-        ("title".into(), title.into()),
-        ("category_id".into(), category_id.into()),
-        ("duration_min".into(), duration_min.to_string()),
-        ("status".into(), "todo".into()),
-        ("sort_order".into(), sort_order.to_string()),
-        ("is_backlog".into(), "1".into()),
-        ("external_id".into(), external_id.into()),
-    ];
-    if let Some(dl) = deadline {
-        fields.push(("deadline".into(), dl.into()));
-    }
-    let id = db.insert("tasks", NewRecord::from(fields))?;
-    Ok(id as i64)
+    locked(db, |db| {
+        let sort_order = next_sort_order_for_backlog(db)?;
+        let mut fields = vec![
+            ("date".into(), BACKLOG_DATE.into()),
+            ("title".into(), title.into()),
+            ("category_id".into(), category_id.into()),
+            ("duration_min".into(), duration_min.to_string()),
+            ("status".into(), "todo".into()),
+            ("sort_order".into(), sort_order.to_string()),
+            ("is_backlog".into(), "1".into()),
+            ("external_id".into(), external_id.into()),
+        ];
+        if let Some(dl) = deadline {
+            fields.push(("deadline".into(), dl.into()));
+        }
+        let id = db.insert("tasks", NewRecord::from(fields))?;
+        Ok(id as i64)
+    })
 }
 
 /// Updates the columns an import owns (title, deadline, status). Columns the user
@@ -859,12 +901,225 @@ pub fn list_backlog_github_external_ids(db: &Database) -> Result<Vec<(i64, Strin
 
 /// Moves a task to or from the backlog.
 pub fn set_backlog_flag(db: &mut Database, task_id: i64, is_backlog: bool) -> Result<()> {
-    if is_backlog {
-        let current_date = match load_task_position(db, task_id)? {
-            Some((date, _, _)) => date,
+    locked(db, |db| {
+        if is_backlog {
+            let current_date = match load_task_position(db, task_id)? {
+                Some((date, _, _)) => date,
+                None => return Ok(()),
+            };
+            let sort_order = next_sort_order_for_backlog(db)?;
+            db.update(
+                "tasks",
+                task_id as u64,
+                vec![
+                    ("is_backlog".into(), "1".into()),
+                    ("date".into(), BACKLOG_DATE.into()),
+                    ("sort_order".into(), sort_order.to_string()),
+                    ("actual_start".into(), "_".into()),
+                    ("actual_end".into(), "_".into()),
+                ],
+            )?;
+            if current_date != BACKLOG_DATE {
+                normalize_sort_order(db, &current_date)?;
+            }
+            normalize_backlog_sort_order(db)?;
+            return Ok(());
+        }
+
+        db.update(
+            "tasks",
+            task_id as u64,
+            vec![("is_backlog".into(), "0".into())],
+        )?;
+        Ok(())
+    })
+}
+
+/// Inserts a backlog task into a date at the given position.
+pub fn insert_backlog_task_at(
+    db: &mut Database,
+    task_id: i64,
+    date: &str,
+    index: usize,
+) -> Result<()> {
+    locked(db, |db| {
+        // Number of scheduled (non-backlog) tasks on the date
+        let count = {
+            let table = db.table("tasks")?;
+            table
+                .list()
+                .iter()
+                .map(|r| record_to_task(r))
+                .filter(|t| t.date == date && !t.is_backlog)
+                .count()
+        };
+        let target = (index as i32).clamp(0, count as i32);
+
+        // Shift sort_order at or after the target by +1
+        let to_shift: Vec<u64> = {
+            let table = db.table("tasks")?;
+            table
+                .list()
+                .iter()
+                .map(|r| record_to_task(r))
+                .filter(|t| t.date == date && !t.is_backlog && t.sort_order >= target)
+                .map(|t| t.id as u64)
+                .collect()
+        };
+        if !to_shift.is_empty() {
+            let ops: Vec<Op> = to_shift
+                .iter()
+                .filter_map(|&id| {
+                    let table = db.table("tasks").ok()?;
+                    let r = table.get(id).ok()?;
+                    let sort = get_int(r, "sort_order") as i32;
+                    Some(Op::Update {
+                        id,
+                        fields: vec![("sort_order".into(), (sort + 1).to_string())],
+                    })
+                })
+                .collect();
+            if !ops.is_empty() {
+                db.batch("tasks", ops)?;
+            }
+        }
+
+        db.update(
+            "tasks",
+            task_id as u64,
+            vec![
+                ("is_backlog".into(), "0".into()),
+                ("date".into(), date.into()),
+                ("sort_order".into(), target.to_string()),
+                ("actual_start".into(), "_".into()),
+                ("actual_end".into(), "_".into()),
+            ],
+        )?;
+
+        normalize_backlog_sort_order(db)?;
+        normalize_sort_order(db, date)?;
+        Ok(())
+    })
+}
+
+/// Appends a backlog task to the end of a date.
+pub fn append_backlog_task(db: &mut Database, task_id: i64, date: &str) -> Result<()> {
+    locked(db, |db| {
+        let count = {
+            let table = db.table("tasks")?;
+            table
+                .list()
+                .iter()
+                .map(|r| record_to_task(r))
+                .filter(|t| t.date == date && !t.is_backlog)
+                .count()
+        };
+        insert_backlog_task_at(db, task_id, date, count)
+    })
+}
+
+pub fn swap_sort_order(db: &mut Database, id1: i64, id2: i64) -> Result<()> {
+    locked(db, |db| {
+        if id1 == id2 {
+            return Ok(());
+        }
+        let (date1, sort1, backlog1) = match load_task_position(db, id1)? {
+            Some(v) => v,
             None => return Ok(()),
         };
-        let sort_order = next_sort_order_for_backlog(db)?;
+        let (date2, sort2, backlog2) = match load_task_position(db, id2)? {
+            Some(v) => v,
+            None => return Ok(()),
+        };
+        if backlog1 || backlog2 || date1 != date2 {
+            return Ok(());
+        }
+        db.batch(
+            "tasks",
+            vec![
+                Op::Update {
+                    id: id1 as u64,
+                    fields: vec![("sort_order".into(), sort2.to_string())],
+                },
+                Op::Update {
+                    id: id2 as u64,
+                    fields: vec![("sort_order".into(), sort1.to_string())],
+                },
+            ],
+        )?;
+        // A swap keeps sort_order contiguous, so no normalize is needed
+        Ok(())
+    })
+}
+
+/// Moves a task back into the schedule (for undo).
+pub fn restore_task_to_schedule(
+    db: &mut Database,
+    task_id: i64,
+    date: &str,
+    sort_order: i32,
+) -> Result<()> {
+    locked(db, |db| {
+        // Shift sort_order at and after its position
+        let to_shift: Vec<(u64, i32)> = {
+            let table = db.table("tasks")?;
+            table
+                .list()
+                .iter()
+                .map(|r| record_to_task(r))
+                .filter(|t| t.date == date && !t.is_backlog && t.sort_order >= sort_order)
+                .map(|t| (t.id as u64, t.sort_order))
+                .collect()
+        };
+        if !to_shift.is_empty() {
+            let ops: Vec<Op> = to_shift
+                .iter()
+                .map(|&(id, sort)| Op::Update {
+                    id,
+                    fields: vec![("sort_order".into(), (sort + 1).to_string())],
+                })
+                .collect();
+            db.batch("tasks", ops)?;
+        }
+        db.update(
+            "tasks",
+            task_id as u64,
+            vec![
+                ("is_backlog".into(), "0".into()),
+                ("date".into(), date.into()),
+                ("sort_order".into(), sort_order.to_string()),
+            ],
+        )?;
+        normalize_sort_order(db, date)?;
+        normalize_backlog_sort_order(db)?;
+        Ok(())
+    })
+}
+
+/// Moves a task back into the backlog (for undo).
+pub fn restore_task_to_backlog(db: &mut Database, task_id: i64, sort_order: i32) -> Result<()> {
+    locked(db, |db| {
+        // Shift the backlog's sort_order at and after its position
+        let to_shift: Vec<(u64, i32)> = {
+            let table = db.table("tasks")?;
+            table
+                .list()
+                .iter()
+                .map(|r| record_to_task(r))
+                .filter(|t| t.is_backlog && t.sort_order >= sort_order)
+                .map(|t| (t.id as u64, t.sort_order))
+                .collect()
+        };
+        if !to_shift.is_empty() {
+            let ops: Vec<Op> = to_shift
+                .iter()
+                .map(|&(id, sort)| Op::Update {
+                    id,
+                    fields: vec![("sort_order".into(), (sort + 1).to_string())],
+                })
+                .collect();
+            db.batch("tasks", ops)?;
+        }
         db.update(
             "tasks",
             task_id as u64,
@@ -876,210 +1131,9 @@ pub fn set_backlog_flag(db: &mut Database, task_id: i64, is_backlog: bool) -> Re
                 ("actual_end".into(), "_".into()),
             ],
         )?;
-        if current_date != BACKLOG_DATE {
-            normalize_sort_order(db, &current_date)?;
-        }
         normalize_backlog_sort_order(db)?;
-        return Ok(());
-    }
-
-    db.update(
-        "tasks",
-        task_id as u64,
-        vec![("is_backlog".into(), "0".into())],
-    )?;
-    Ok(())
-}
-
-/// Inserts a backlog task into a date at the given position.
-pub fn insert_backlog_task_at(
-    db: &mut Database,
-    task_id: i64,
-    date: &str,
-    index: usize,
-) -> Result<()> {
-    // Number of scheduled (non-backlog) tasks on the date
-    let count = {
-        let table = db.table("tasks")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.date == date && !t.is_backlog)
-            .count()
-    };
-    let target = (index as i32).clamp(0, count as i32);
-
-    // Shift sort_order at or after the target by +1
-    let to_shift: Vec<u64> = {
-        let table = db.table("tasks")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.date == date && !t.is_backlog && t.sort_order >= target)
-            .map(|t| t.id as u64)
-            .collect()
-    };
-    if !to_shift.is_empty() {
-        let ops: Vec<Op> = to_shift
-            .iter()
-            .filter_map(|&id| {
-                let table = db.table("tasks").ok()?;
-                let r = table.get(id).ok()?;
-                let sort = get_int(r, "sort_order") as i32;
-                Some(Op::Update {
-                    id,
-                    fields: vec![("sort_order".into(), (sort + 1).to_string())],
-                })
-            })
-            .collect();
-        if !ops.is_empty() {
-            db.batch("tasks", ops)?;
-        }
-    }
-
-    db.update(
-        "tasks",
-        task_id as u64,
-        vec![
-            ("is_backlog".into(), "0".into()),
-            ("date".into(), date.into()),
-            ("sort_order".into(), target.to_string()),
-            ("actual_start".into(), "_".into()),
-            ("actual_end".into(), "_".into()),
-        ],
-    )?;
-
-    normalize_backlog_sort_order(db)?;
-    normalize_sort_order(db, date)?;
-    Ok(())
-}
-
-/// Appends a backlog task to the end of a date.
-pub fn append_backlog_task(db: &mut Database, task_id: i64, date: &str) -> Result<()> {
-    let count = {
-        let table = db.table("tasks")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.date == date && !t.is_backlog)
-            .count()
-    };
-    insert_backlog_task_at(db, task_id, date, count)
-}
-
-pub fn swap_sort_order(db: &mut Database, id1: i64, id2: i64) -> Result<()> {
-    if id1 == id2 {
-        return Ok(());
-    }
-    let (date1, sort1, backlog1) = match load_task_position(db, id1)? {
-        Some(v) => v,
-        None => return Ok(()),
-    };
-    let (date2, sort2, backlog2) = match load_task_position(db, id2)? {
-        Some(v) => v,
-        None => return Ok(()),
-    };
-    if backlog1 || backlog2 || date1 != date2 {
-        return Ok(());
-    }
-    db.batch(
-        "tasks",
-        vec![
-            Op::Update {
-                id: id1 as u64,
-                fields: vec![("sort_order".into(), sort2.to_string())],
-            },
-            Op::Update {
-                id: id2 as u64,
-                fields: vec![("sort_order".into(), sort1.to_string())],
-            },
-        ],
-    )?;
-    // A swap keeps sort_order contiguous, so no normalize is needed
-    Ok(())
-}
-
-/// Moves a task back into the schedule (for undo).
-pub fn restore_task_to_schedule(
-    db: &mut Database,
-    task_id: i64,
-    date: &str,
-    sort_order: i32,
-) -> Result<()> {
-    // Shift sort_order at and after its position
-    let to_shift: Vec<(u64, i32)> = {
-        let table = db.table("tasks")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.date == date && !t.is_backlog && t.sort_order >= sort_order)
-            .map(|t| (t.id as u64, t.sort_order))
-            .collect()
-    };
-    if !to_shift.is_empty() {
-        let ops: Vec<Op> = to_shift
-            .iter()
-            .map(|&(id, sort)| Op::Update {
-                id,
-                fields: vec![("sort_order".into(), (sort + 1).to_string())],
-            })
-            .collect();
-        db.batch("tasks", ops)?;
-    }
-    db.update(
-        "tasks",
-        task_id as u64,
-        vec![
-            ("is_backlog".into(), "0".into()),
-            ("date".into(), date.into()),
-            ("sort_order".into(), sort_order.to_string()),
-        ],
-    )?;
-    normalize_sort_order(db, date)?;
-    normalize_backlog_sort_order(db)?;
-    Ok(())
-}
-
-/// Moves a task back into the backlog (for undo).
-pub fn restore_task_to_backlog(db: &mut Database, task_id: i64, sort_order: i32) -> Result<()> {
-    // Shift the backlog's sort_order at and after its position
-    let to_shift: Vec<(u64, i32)> = {
-        let table = db.table("tasks")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.is_backlog && t.sort_order >= sort_order)
-            .map(|t| (t.id as u64, t.sort_order))
-            .collect()
-    };
-    if !to_shift.is_empty() {
-        let ops: Vec<Op> = to_shift
-            .iter()
-            .map(|&(id, sort)| Op::Update {
-                id,
-                fields: vec![("sort_order".into(), (sort + 1).to_string())],
-            })
-            .collect();
-        db.batch("tasks", ops)?;
-    }
-    db.update(
-        "tasks",
-        task_id as u64,
-        vec![
-            ("is_backlog".into(), "1".into()),
-            ("date".into(), BACKLOG_DATE.into()),
-            ("sort_order".into(), sort_order.to_string()),
-            ("actual_start".into(), "_".into()),
-            ("actual_end".into(), "_".into()),
-        ],
-    )?;
-    normalize_backlog_sort_order(db)?;
-    Ok(())
+        Ok(())
+    })
 }
 
 // ---- Writes (recurrences) -------------------------------------------------------
@@ -1167,24 +1221,26 @@ pub fn create_recurrence_from_task(
     pattern_data: Option<&str>,
     end_date: Option<&str>,
 ) -> Result<i64> {
-    let task = load_task_by_id(db, task_id)?.context("タスクが見つからない")?;
-    let recurrence_id = insert_recurrence(
-        db,
-        &task.title,
-        &task.category_id,
-        task.duration_min,
-        task.fixed_start,
-        pattern,
-        pattern_data,
-        &task.date,
-        end_date,
-    )?;
-    db.update(
-        "tasks",
-        task_id as u64,
-        vec![("recurrence_id".into(), recurrence_id.to_string())],
-    )?;
-    Ok(recurrence_id)
+    locked(db, |db| {
+        let task = load_task_by_id(db, task_id)?.context("タスクが見つからない")?;
+        let recurrence_id = insert_recurrence(
+            db,
+            &task.title,
+            &task.category_id,
+            task.duration_min,
+            task.fixed_start,
+            pattern,
+            pattern_data,
+            &task.date,
+            end_date,
+        )?;
+        db.update(
+            "tasks",
+            task_id as u64,
+            vec![("recurrence_id".into(), recurrence_id.to_string())],
+        )?;
+        Ok(recurrence_id)
+    })
 }
 
 pub fn add_recurrence_exception(
@@ -1192,106 +1248,100 @@ pub fn add_recurrence_exception(
     recurrence_id: i64,
     date: &str,
 ) -> Result<()> {
-    // Skip when an exception with the same recurrence_id and date exists
-    let already_exists = {
-        let table = db.table("recurrence_exceptions")?;
-        let rec_id_str = recurrence_id.to_string();
-        table
-            .find_by_field("recurrence_id", &rec_id_str)
-            .iter()
-            .any(|r| get_str(r, "exception_date") == date)
-    };
-    if already_exists {
-        return Ok(());
-    }
-    let fields = vec![
-        ("recurrence_id".into(), recurrence_id.to_string()),
-        ("exception_date".into(), date.into()),
-    ];
-    db.insert("recurrence_exceptions", NewRecord::from(fields))?;
-    Ok(())
+    locked(db, |db| {
+        // Skip when an exception with the same recurrence_id and date exists
+        let already_exists = {
+            let table = db.table("recurrence_exceptions")?;
+            let rec_id_str = recurrence_id.to_string();
+            table
+                .find_by_field("recurrence_id", &rec_id_str)
+                .iter()
+                .any(|r| get_str(r, "exception_date") == date)
+        };
+        if already_exists {
+            return Ok(());
+        }
+        let fields = vec![
+            ("recurrence_id".into(), recurrence_id.to_string()),
+            ("exception_date".into(), date.into()),
+        ];
+        db.insert("recurrence_exceptions", NewRecord::from(fields))?;
+        Ok(())
+    })
 }
 
 // ---- Generating recurring tasks -------------------------------------------------
 
 /// Generates the recurring tasks of a date when the date is first loaded.
 pub fn generate_recurring_tasks(db: &mut Database, date: &str) -> Result<()> {
+    if missing_recurrences(db, date)?.is_empty() {
+        return Ok(()); // the usual case, without the write lock
+    }
+    locked(db, |db| {
+        // Look again: another process may have generated them in the meantime
+        for rec in missing_recurrences(db, date)? {
+            insert_recurring_task(db, &rec, date)?;
+        }
+        Ok(())
+    })
+}
+
+/// Recurrences that fall on the date, are not excluded on it and have no task on it yet.
+fn missing_recurrences(db: &Database, date: &str) -> Result<Vec<crate::model::Recurrence>> {
     let target_date = NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .with_context(|| format!("日付形式が不正です: {date}"))?;
 
-    let recurrences: Vec<crate::model::Recurrence> = {
-        let table = db.table("recurrences")?;
-        table
-            .list()
-            .iter()
-            .map(|r| record_to_recurrence(r))
-            .filter(|rec| {
-                rec.start_date.as_str() <= date
-                    && rec.end_date.as_ref().map(|ed| date <= ed.as_str()).unwrap_or(true)
-            })
-            .collect()
-    };
-
-    if recurrences.is_empty() {
-        return Ok(());
-    }
-
-    for rec in recurrences {
+    let mut missing = Vec::new();
+    for rec in load_recurrences(db)? {
+        if rec.start_date.as_str() > date || rec.end_date.as_deref().is_some_and(|end| end < date) {
+            continue;
+        }
         if !crate::recurrence::matches_recurrence_pattern(&rec, target_date)? {
             continue;
         }
-
-        // Skip exception dates
-        let is_exception = {
-            let table = db.table("recurrence_exceptions")?;
-            let rec_id_str = rec.id.to_string();
-            table
-                .find_by_field("recurrence_id", &rec_id_str)
-                .iter()
-                .any(|r| get_str(r, "exception_date") == date)
-        };
-        if is_exception {
-            continue;
+        let rec_id = rec.id.to_string();
+        let is_exception = db
+            .table("recurrence_exceptions")?
+            .find_by_field("recurrence_id", &rec_id)
+            .iter()
+            .any(|r| get_str(r, "exception_date") == date);
+        // Already generated: same date, same recurrence_id, not in the backlog
+        let exists = db
+            .table("tasks")?
+            .find_by_field("recurrence_id", &rec_id)
+            .iter()
+            .any(|r| get_str(r, "date") == date && get_int(r, "is_backlog") == 0);
+        if !is_exception && !exists {
+            missing.push(rec);
         }
-
-        // Skip when already generated (same date, same recurrence_id, not in the backlog)
-        let exists = {
-            let table = db.table("tasks")?;
-            let rec_id_str = rec.id.to_string();
-            table
-                .find_by_field("recurrence_id", &rec_id_str)
-                .iter()
-                .any(|r| {
-                    let t = record_to_task(r);
-                    t.date == date && !t.is_backlog
-                })
-        };
-        if exists {
-            continue;
-        }
-
-        // Go through compute -> shift -> insert each time to keep fixed tasks in time order
-        let target_sort = compute_insert_sort_order(db, date, rec.fixed_start, None)?;
-        shift_sort_orders_at_or_after(db, date, target_sort, None)?;
-
-        let mut fields = vec![
-            ("date".into(), date.into()),
-            ("title".into(), rec.title.clone()),
-            ("category_id".into(), rec.category_id.clone()),
-            ("duration_min".into(), rec.duration_min.to_string()),
-            ("status".into(), "todo".into()),
-            ("sort_order".into(), target_sort.to_string()),
-            ("is_backlog".into(), "0".into()),
-            ("recurrence_id".into(), rec.id.to_string()),
-        ];
-        if let Some(fs) = rec.fixed_start {
-            fields.push(("fixed_start".into(), fs.to_string()));
-        }
-        db.insert("tasks", NewRecord::from(fields))?;
-        normalize_sort_order(db, date)?;
     }
+    Ok(missing)
+}
 
-    Ok(())
+/// Goes through compute -> shift -> insert to keep fixed tasks in time order.
+fn insert_recurring_task(
+    db: &mut Database,
+    rec: &crate::model::Recurrence,
+    date: &str,
+) -> Result<()> {
+    let target_sort = compute_insert_sort_order(db, date, rec.fixed_start, None)?;
+    shift_sort_orders_at_or_after(db, date, target_sort, None)?;
+
+    let mut fields = vec![
+        ("date".into(), date.into()),
+        ("title".into(), rec.title.clone()),
+        ("category_id".into(), rec.category_id.clone()),
+        ("duration_min".into(), rec.duration_min.to_string()),
+        ("status".into(), "todo".into()),
+        ("sort_order".into(), target_sort.to_string()),
+        ("is_backlog".into(), "0".into()),
+        ("recurrence_id".into(), rec.id.to_string()),
+    ];
+    if let Some(fs) = rec.fixed_start {
+        fields.push(("fixed_start".into(), fs.to_string()));
+    }
+    db.insert("tasks", NewRecord::from(fields))?;
+    normalize_sort_order(db, date)
 }
 
 // ---- History --------------------------------------------------------------------

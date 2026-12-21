@@ -128,23 +128,31 @@ fn handle_issue(
         .and_then(|m| m.due_on.as_deref())
         .and_then(|d| due_on_to_date(d, tz));
 
-    match crate::db::find_task_id_by_external_id(db, &ext)? {
-        Some(id) => {
-            // Existing task: update only the issue-owned columns
-            crate::db::update_task_imported_fields(db, id, &title, deadline.as_deref())?;
-            summary.updated += 1;
+    // One step, so that two syncs at the same time do not both insert the issue
+    let created = crate::db::locked(db, |db| {
+        match crate::db::find_task_id_by_external_id(db, &ext)? {
+            Some(id) => {
+                // Existing task: update only the issue-owned columns
+                crate::db::update_task_imported_fields(db, id, &title, deadline.as_deref())?;
+                Ok(false)
+            }
+            None => {
+                crate::db::insert_backlog_task_imported(
+                    db,
+                    &title,
+                    &opts.category_id,
+                    DEFAULT_DURATION_MIN,
+                    deadline.as_deref(),
+                    &ext,
+                )?;
+                Ok(true)
+            }
         }
-        None => {
-            crate::db::insert_backlog_task_imported(
-                db,
-                &title,
-                &opts.category_id,
-                DEFAULT_DURATION_MIN,
-                deadline.as_deref(),
-                &ext,
-            )?;
-            summary.created += 1;
-        }
+    })?;
+    if created {
+        summary.created += 1;
+    } else {
+        summary.updated += 1;
     }
     Ok(())
 }
@@ -302,6 +310,21 @@ mod tests {
             tasks[0].external_id.as_deref(),
             Some("github:ycookiey/ytasky#12")
         );
+    }
+
+    /// A manual import and the startup sync can handle the same issue from two handles.
+    #[test]
+    fn two_handles_import_an_issue_once() {
+        let (tmp, mut db) = setup_db();
+        let mut other = Database::open(tmp.path(), Some("other")).unwrap();
+        let opts = ImportOptions::default();
+        let mut summary = ImportSummary::default();
+        for db in [&mut db, &mut other] {
+            let mut seen = HashSet::new();
+            handle_issue(db, &issue(12, "一度だけ", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        }
+        assert_eq!((summary.created, summary.updated), (1, 1));
+        assert_eq!(crate::db::load_backlog_tasks(&other).unwrap().len(), 1);
     }
 
     #[test]
