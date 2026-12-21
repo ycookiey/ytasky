@@ -2672,7 +2672,8 @@ fn spawn_gcal_lazy_sync() -> Option<std::sync::mpsc::Receiver<SyncMessage>> {
 #[cfg(feature = "gcal")]
 fn run_gcal_lazy_sync(days: u32) -> anyhow::Result<crate::gcal::import::ImportSummary> {
     let data_dir = crate::db::data_dir()?;
-    let mut db = ybasey::Database::open(&data_dir, Some("ytasky-gcal-sync"))?;
+    let session = crate::db::session_id("ytasky-gcal-sync");
+    let mut db = ybasey::Database::open(&data_dir, Some(&session))?;
     crate::init::migrate_schema(&mut db)?;
     let today = chrono::Local::now().date_naive();
     let to = today + chrono::Duration::days(days as i64);
@@ -2754,7 +2755,8 @@ fn run_github_lazy_sync() -> anyhow::Result<crate::github::import::ImportSummary
         anyhow::bail!("github_import_queries が config.json に設定されていません");
     }
     let data_dir = crate::db::data_dir()?;
-    let mut db = ybasey::Database::open(&data_dir, Some("ytasky-github-sync"))?;
+    let session = crate::db::session_id("ytasky-github-sync");
+    let mut db = ybasey::Database::open(&data_dir, Some(&session))?;
     crate::init::migrate_schema(&mut db)?;
     let opts = crate::github::import::ImportOptions::default();
     crate::github::import::import_queries(&mut db, &cfg.github_import_queries, &opts)

@@ -484,10 +484,18 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(base.join("ytasky-ybasey"))
 }
 
+/// Session id for one database handle. The database refuses a second handle with the id of
+/// a running one, so the id is unique per process; the start time tells apart a new process
+/// that got the pid of a killed one.
+pub fn session_id(name: &str) -> String {
+    let started = chrono::Utc::now().timestamp_millis();
+    format!("{name}-{}-{started}", std::process::id())
+}
+
 pub fn open() -> Result<Database> {
     let dir = data_dir()?;
     warn_legacy_sqlite_files();
-    let mut db = Database::open(&dir, Some("ytasky"))?;
+    let mut db = Database::open(&dir, Some(&session_id("ytasky")))?;
     crate::init::migrate_schema(&mut db)?;
     Ok(db)
 }
