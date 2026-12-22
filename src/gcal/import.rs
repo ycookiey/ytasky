@@ -241,7 +241,8 @@ fn upsert_single_task(
 }
 
 /// Upserts a recurrence and returns whether it was inserted, so the summary can count
-/// created and updated separately.
+/// created and updated separately. When the event has changed, its future tasks follow as
+/// they do for a rule edited in ytasky.
 fn upsert_recurrence(
     db: &mut Database,
     event: &Event,
@@ -275,10 +276,21 @@ fn upsert_recurrence(
         .unwrap_or_else(|| "_".to_string());
     fields.push(("end_date".into(), end_value));
 
-    let (_id, inserted) = db
-        .upsert("recurrences", "external_id", &ext, fields)
-        .context("recurrences upsert 失敗")?;
-    Ok(inserted)
+    crate::db::locked(db, |db| {
+        let old = db
+            .table("recurrences")?
+            .find_by_field("external_id", &ext)
+            .first()
+            .map(|r| crate::db::record_to_recurrence(r));
+        let horizon = crate::recurrence::read_horizon()?.horizon_date;
+        let (_id, inserted) = db
+            .upsert("recurrences", "external_id", &ext, fields)
+            .context("recurrences upsert 失敗")?;
+        if let Some(old) = old {
+            crate::db::follow_rule_change(db, &old, horizon)?;
+        }
+        Ok(inserted)
+    })
 }
 
 fn task_exists_by_external_id(db: &Database, ext: &str) -> Result<bool> {
@@ -481,6 +493,76 @@ mod tests {
         )
         .unwrap();
         assert!(!inserted_2, "second call should report updated");
+    }
+
+    /// Imports a daily event that starts yesterday, at `start` minutes, until `end`.
+    fn import_daily(db: &mut Database, title: &str, start: i32, end: Option<NaiveDate>) {
+        let yesterday = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+        let parsed = ParsedRecurrence {
+            pattern: "daily".into(),
+            pattern_data: Default::default(),
+            end_date: end,
+            exdates: vec![],
+            rdates: vec![],
+        };
+        // upsert_recurrence takes the times from its arguments
+        let event = make_event("rec1", title, "", "");
+        let opts = ImportOptions::default();
+        upsert_recurrence(db, &event, &opts, yesterday, start, 90, &parsed).unwrap();
+    }
+
+    /// Each day's (id, title, start), from yesterday on.
+    fn day_by_day(db: &mut Database) -> Vec<Vec<(i64, String, Option<i32>)>> {
+        let today = chrono::Local::now().date_naive();
+        (-1..6)
+            .map(|i| {
+                let day = (today + chrono::Duration::days(i)).to_string();
+                let tasks = crate::db::load_tasks(db, &day).unwrap();
+                tasks
+                    .into_iter()
+                    .map(|t| (t.id, t.title, t.fixed_start))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Importing the same event again leaves the tasks alone. A changed one reaches the
+    /// tasks from tomorrow on, except those that were changed, started or deleted here.
+    #[test]
+    fn changed_recurring_event_reaches_its_future_tasks() {
+        let (tmp, mut db) = setup_in_memory_db();
+        let log = || std::fs::read_to_string(tmp.path().join("log.1.yb")).unwrap();
+        let task_lines = || log().lines().filter(|l| l.contains(" tasks ")).count();
+        import_daily(&mut db, "授業", 780, None);
+        let ids: Vec<i64> = day_by_day(&mut db).iter().map(|d| d[0].0).collect();
+        crate::db::update_task(&mut db, ids[2], "授業", "6", 90, Some(600)).unwrap();
+        crate::db::update_actual(&mut db, ids[3], Some(780), None).unwrap();
+        crate::db::delete_task(&mut db, ids[4]).unwrap();
+        let before = day_by_day(&mut db);
+        let lines = task_lines();
+        for _ in 0..3 {
+            import_daily(&mut db, "授業", 780, None);
+        }
+        assert_eq!(day_by_day(&mut db), before);
+        assert_eq!(task_lines(), lines, "nothing is written to the tasks");
+
+        import_daily(&mut db, "授業 (変更)", 885, None);
+        let after = day_by_day(&mut db);
+        assert_eq!(after[..5], before[..5]);
+        for i in [5, 6] {
+            assert_eq!(after[i], [(ids[i], "授業 (変更)".to_string(), Some(885))]);
+        }
+
+        // Ends the day after tomorrow: the later days go
+        let end = chrono::Local::now().date_naive() + chrono::Duration::days(2);
+        import_daily(&mut db, "授業 (変更)", 885, Some(end));
+        let ended = day_by_day(&mut db);
+        assert_eq!(ended[..5], before[..5]);
+        assert!(ended[5].is_empty() && ended[6].is_empty(), "{ended:?}");
+        // Extended again: the deleted day stays empty
+        import_daily(&mut db, "授業 (変更)", 885, None);
+        let counts: Vec<usize> = day_by_day(&mut db).iter().map(Vec::len).collect();
+        assert_eq!(counts, [1, 1, 1, 1, 0, 1, 1]);
     }
 
     #[test]

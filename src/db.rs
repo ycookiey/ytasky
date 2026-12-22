@@ -95,7 +95,7 @@ fn record_to_category(r: &ybasey::engine::Record) -> crate::model::Category {
     }
 }
 
-fn record_to_recurrence(r: &ybasey::engine::Record) -> crate::model::Recurrence {
+pub(crate) fn record_to_recurrence(r: &ybasey::engine::Record) -> crate::model::Recurrence {
     crate::model::Recurrence {
         id: r.id as i64,
         title: get_str(r, "title"),
