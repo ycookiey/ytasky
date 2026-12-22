@@ -114,6 +114,10 @@ fn db_err(e: anyhow::Error) -> McpError {
     McpError::internal_error(e.to_string(), None)
 }
 
+fn category(db: &Database, input: &str) -> Result<String, McpError> {
+    db::resolve_category(db, input).map_err(|e| McpError::invalid_params(e.to_string(), None))
+}
+
 fn serialize_tasks(tasks: &[model::Task]) -> Vec<serde_json::Value> {
     tasks
         .iter()
@@ -147,7 +151,7 @@ struct ListTasksParams {
 struct AddTaskParams {
     /// Task title
     title: String,
-    /// Category ID: work, study, sleep, meal, exercise, personal, break, commute, errand
+    /// Category name (work, study, sleep, meal, exercise, personal, break, commute, errand) or ID from list_categories
     category: String,
     /// Duration in minutes (multiples of 15)
     duration: i32,
@@ -166,7 +170,7 @@ struct EditTaskParams {
     /// New title (optional, keeps current if omitted)
     #[serde(default)]
     title: Option<String>,
-    /// New category ID (optional)
+    /// New category name or ID (optional)
     #[serde(default)]
     category: Option<String>,
     /// New duration in minutes (optional)
@@ -202,7 +206,7 @@ struct ReportParams {
 struct AddBacklogParams {
     /// Task title
     title: String,
-    /// Category ID: work, study, sleep, meal, exercise, personal, break, commute, errand
+    /// Category name (work, study, sleep, meal, exercise, personal, break, commute, errand) or ID from list_categories
     category: String,
     /// Duration in minutes (multiples of 15)
     duration: i32,
@@ -218,7 +222,7 @@ struct EditBacklogParams {
     /// New title (optional)
     #[serde(default)]
     title: Option<String>,
-    /// New category ID (optional)
+    /// New category name or ID (optional)
     #[serde(default)]
     category: Option<String>,
     /// New duration in minutes (optional)
@@ -251,7 +255,7 @@ struct ToBacklogParams {
 struct AddRecurrenceParams {
     /// Task title
     title: String,
-    /// Category ID
+    /// Category name or ID
     category: String,
     /// Duration in minutes
     duration: i32,
@@ -283,7 +287,7 @@ struct EditRecurrenceParams {
     /// New title (optional)
     #[serde(default)]
     title: Option<String>,
-    /// New category ID (optional)
+    /// New category name or ID (optional)
     #[serde(default)]
     category: Option<String>,
     /// New duration in minutes (optional)
@@ -329,7 +333,7 @@ struct ImportGcalParams {
     /// Calendar ID. Defaults to "primary".
     #[serde(default)]
     calendar_id: Option<String>,
-    /// Default ytasky category ID for imported tasks. Defaults to "6".
+    /// Category name or ID for imported tasks. Defaults to "6".
     #[serde(default)]
     category: Option<String>,
 }
@@ -339,7 +343,7 @@ struct ImportGithubParams {
     /// GitHub search queries (e.g. "is:open assignee:@me"). Defaults to config.json github_import_queries.
     #[serde(default)]
     queries: Option<Vec<String>>,
-    /// Default ytasky category ID for newly imported issues. Defaults to "3" (work).
+    /// Category name or ID for newly imported issues. Defaults to "3" (work).
     #[serde(default)]
     category: Option<String>,
 }
@@ -406,7 +410,7 @@ impl YtaskyMcpServer {
     }
 
     #[tool(
-        description = "Add a new task. Duration should be in minutes (multiples of 15). Category must be one of: work, study, sleep, meal, exercise, personal, break, commute, errand."
+        description = "Add a new task. Duration should be in minutes (multiples of 15). Category is one of work, study, sleep, meal, exercise, personal, break, commute, errand, or an ID from list_categories."
     )]
     async fn add_task(
         &self,
@@ -415,7 +419,8 @@ impl YtaskyMcpServer {
         let date = params.date.unwrap_or_else(today);
         let fixed = params.fixed_start.map(|s| parse_time(&s)).transpose()?;
         let mut db = self.db().await?;
-        let id = db::insert_task(&mut db, &date, &params.title, &params.category, params.duration, fixed)
+        let category = category(&db, &params.category)?;
+        let id = db::insert_task(&mut db, &date, &params.title, &category, params.duration, fixed)
             .map_err(db_err)?;
         ok_json(json!({ "id": id, "date": date }))
     }
@@ -433,7 +438,10 @@ impl YtaskyMcpServer {
                 .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
 
             let new_title = params.title.as_deref().unwrap_or(&task.title);
-            let new_category = params.category.as_deref().unwrap_or(&task.category_id);
+            let new_category = match &params.category {
+                Some(s) => &category(db, s)?,
+                None => &task.category_id,
+            };
             let new_duration = params.duration.unwrap_or(task.duration_min);
             let new_fixed = match &params.fixed_start {
                 Some(s) if s == "none" => None,
@@ -551,7 +559,8 @@ impl YtaskyMcpServer {
         Parameters(params): Parameters<AddBacklogParams>,
     ) -> Result<CallToolResult, McpError> {
         let mut db = self.db().await?;
-        let id = db::insert_backlog_task(&mut db, &params.title, &params.category, params.duration, params.deadline.as_deref())
+        let category = category(&db, &params.category)?;
+        let id = db::insert_backlog_task(&mut db, &params.title, &category, params.duration, params.deadline.as_deref())
             .map_err(db_err)?;
         ok_json(json!({ "id": id }))
     }
@@ -569,7 +578,10 @@ impl YtaskyMcpServer {
                 .ok_or_else(|| McpError::invalid_params("タスクが見つからない", None))?;
 
             let new_title = params.title.as_deref().unwrap_or(&task.title);
-            let new_category = params.category.as_deref().unwrap_or(&task.category_id);
+            let new_category = match &params.category {
+                Some(s) => &category(db, s)?,
+                None => &task.category_id,
+            };
             let new_duration = params.duration.unwrap_or(task.duration_min);
             let new_deadline = match &params.deadline {
                 Some(s) if s == "none" => None,
@@ -638,10 +650,11 @@ impl YtaskyMcpServer {
             params.setpos,
         )?;
         let mut db = self.db().await?;
+        let category = category(&db, &params.category)?;
         let id = db::insert_recurrence(
             &mut db,
             &params.title,
-            &params.category,
+            &category,
             params.duration,
             fixed,
             &params.pattern,
@@ -668,7 +681,10 @@ impl YtaskyMcpServer {
                 .ok_or_else(|| McpError::invalid_params("繰り返しルールが見つからない", None))?;
 
             let new_title = params.title.unwrap_or(current.title);
-            let new_category = params.category.unwrap_or(current.category_id);
+            let new_category = match &params.category {
+                Some(s) => category(db, s)?,
+                None => current.category_id,
+            };
             let new_duration = params.duration.unwrap_or(current.duration_min);
             let new_fixed_start = match params.fixed_start.as_deref() {
                 Some("none") => None,
@@ -756,11 +772,11 @@ impl YtaskyMcpServer {
                 })?,
                 None => from + chrono::Duration::days(30),
             };
+            let mut db = self.db().await?;
             let opts = crate::gcal::import::ImportOptions {
                 calendar_id: params.calendar_id.unwrap_or_else(|| "primary".into()),
-                category_id: params.category.unwrap_or_else(|| "6".into()),
+                category_id: category(&db, params.category.as_deref().unwrap_or("6"))?,
             };
-            let mut db = self.db().await?;
             let summary =
                 crate::gcal::import::import_range(&mut db, from, to, &opts).map_err(db_err)?;
             ok_json(json!({
@@ -808,10 +824,10 @@ impl YtaskyMcpServer {
                     None,
                 ));
             }
-            let opts = crate::github::import::ImportOptions {
-                category_id: params.category.unwrap_or_else(|| "3".into()),
-            };
             let mut db = self.db().await?;
+            let opts = crate::github::import::ImportOptions {
+                category_id: category(&db, params.category.as_deref().unwrap_or("3"))?,
+            };
             let summary =
                 crate::github::import::import_queries(&mut db, &queries, &opts).map_err(db_err)?;
             ok_json(json!({

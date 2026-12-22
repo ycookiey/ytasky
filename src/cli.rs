@@ -23,7 +23,7 @@ pub enum Commands {
         /// タスク名
         #[arg(short, long)]
         title: String,
-        /// カテゴリID (work, study, sleep, meal, exercise, personal, break, commute, errand)
+        /// カテゴリの番号か名前 (3, 開発・仕事, work など。英語名: work, study, sleep, meal, exercise, personal, break, commute, errand)
         #[arg(short, long)]
         category: String,
         /// 所要時間(分)
@@ -87,7 +87,7 @@ pub enum Commands {
         /// タスク名
         #[arg(short, long)]
         title: String,
-        /// カテゴリID
+        /// カテゴリの番号か名前
         #[arg(short, long)]
         category: String,
         /// 所要時間(分)
@@ -139,7 +139,7 @@ pub enum Commands {
         /// タスク名
         #[arg(short, long)]
         title: String,
-        /// カテゴリID
+        /// カテゴリの番号か名前
         #[arg(short, long)]
         category: String,
         /// 所要時間(分)
@@ -234,7 +234,7 @@ pub enum Commands {
         /// カレンダー ID (デフォルト: primary)
         #[arg(long)]
         calendar: Option<String>,
-        /// 既定カテゴリ ID (デフォルト: 6 = 身支度・自由時間)
+        /// 取り込むタスクのカテゴリの番号か名前 (デフォルト: 6 = 身支度・自由時間)
         #[arg(long)]
         category: Option<String>,
     },
@@ -244,7 +244,7 @@ pub enum Commands {
         /// 検索クエリ (複数指定可。省略時は config.json の github_import_queries)
         #[arg(long)]
         query: Vec<String>,
-        /// 既定カテゴリ ID (デフォルト: 3 = 開発・仕事)
+        /// 取り込むタスクのカテゴリの番号か名前 (デフォルト: 3 = 開発・仕事)
         #[arg(long)]
         category: Option<String>,
     },
@@ -358,6 +358,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
         } => {
             let date = date.unwrap_or_else(today);
             let fixed = fixed_start.map(|s| parse_time(&s)).transpose()?;
+            let category = db::resolve_category(db, &category)?;
             let id = db::insert_task(db, &date, &title, &category, duration, fixed)?;
             print_json(&serde_json::json!({ "id": id, "date": date }));
         }
@@ -374,7 +375,10 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
                     .context("タスクが見つからない")?;
 
                 let new_title = title.as_deref().unwrap_or(&task.title);
-                let new_category = category.as_deref().unwrap_or(&task.category_id);
+                let new_category = match &category {
+                    Some(s) => &db::resolve_category(db, s)?,
+                    None => &task.category_id,
+                };
                 let new_duration = duration.unwrap_or(task.duration_min);
                 let new_fixed = match &fixed_start {
                     Some(s) if s == "none" => None,
@@ -446,6 +450,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             duration,
             deadline,
         } => {
+            let category = db::resolve_category(db, &category)?;
             let id =
                 db::insert_backlog_task(db, &title, &category, duration, deadline.as_deref())?;
             print_json(&serde_json::json!({ "id": id }));
@@ -461,7 +466,10 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
                 let task = db::load_task_by_id(db, id)?.context("タスクが見つからない")?;
 
                 let new_title = title.as_deref().unwrap_or(&task.title);
-                let new_category = category.as_deref().unwrap_or(&task.category_id);
+                let new_category = match &category {
+                    Some(s) => &db::resolve_category(db, s)?,
+                    None => &task.category_id,
+                };
                 let new_duration = duration.unwrap_or(task.duration_min);
                 let new_deadline = match &deadline {
                     Some(s) if s == "none" => None,
@@ -516,6 +524,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
         } => {
             let fixed = fixed_start.map(|s| parse_time(&s)).transpose()?;
             let pd = build_pattern_data_for_add(pattern_data.as_deref(), interval, setpos)?;
+            let category = db::resolve_category(db, &category)?;
             let id = db::insert_recurrence(
                 db,
                 &title,
@@ -550,7 +559,10 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
                     .context("繰り返しルールが見つからない")?;
 
                 let new_title = title.unwrap_or(current.title);
-                let new_category = category.unwrap_or(current.category_id);
+                let new_category = match &category {
+                    Some(s) => db::resolve_category(db, s)?,
+                    None => current.category_id,
+                };
                 let new_duration = duration.unwrap_or(current.duration_min);
                 let new_fixed_start = match fixed_start.as_deref() {
                     Some("none") => None,
@@ -625,7 +637,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             };
             let opts = crate::gcal::import::ImportOptions {
                 calendar_id: calendar.unwrap_or_else(|| "primary".into()),
-                category_id: category.unwrap_or_else(|| "6".into()),
+                category_id: db::resolve_category(db, category.as_deref().unwrap_or("6"))?,
             };
             let summary = crate::gcal::import::import_range(db, from_date, to_date, &opts)?;
             print_json(&serde_json::json!({
@@ -653,7 +665,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
                 );
             }
             let opts = crate::github::import::ImportOptions {
-                category_id: category.unwrap_or_else(|| "3".into()),
+                category_id: db::resolve_category(db, category.as_deref().unwrap_or("3"))?,
             };
             let summary = crate::github::import::import_queries(db, &queries, &opts)?;
             print_json(&serde_json::json!({

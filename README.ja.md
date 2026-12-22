@@ -63,19 +63,19 @@ ytasky add --title "Write report" --category 3 --duration 90 --fixed-start 09:00
 ytasky list --date 2026-01-15
 ```
 
-カテゴリは固定のIDで指定する。一覧は`ytasky categories`で表示する。
+カテゴリは固定で、CLIでもMCPのツールでも、ID・日本語の名前・英語の名前のどれかで指定する。一覧は`ytasky categories`で表示する。
 
-| ID | 用途 |
-|----|-----|
-| 1 | 睡眠 |
-| 2 | 食事 |
-| 3 | 開発・仕事 |
-| 4 | 勉強・講義 |
-| 5 | 運動 |
-| 6 | 身支度・自由時間 |
-| 7 | 休憩 |
-| 8 | 移動 |
-| 9 | 用事・雑務 |
+| ID | 名前 | 英語の名前 |
+|----|-----|-----|
+| 1 | 睡眠 | `sleep` |
+| 2 | 食事 | `meal` |
+| 3 | 開発・仕事 | `work` |
+| 4 | 勉強・講義 | `study` |
+| 5 | 運動 | `exercise` |
+| 6 | 身支度・自由時間 | `personal` |
+| 7 | 休憩 | `break` |
+| 8 | 移動 | `commute` |
+| 9 | 用事・雑務 | `errand` |
 
 ### MCPサーバー
 

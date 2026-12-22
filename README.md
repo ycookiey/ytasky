@@ -63,19 +63,19 @@ ytasky add --title "Write report" --category 3 --duration 90 --fixed-start 09:00
 ytasky list --date 2026-01-15
 ```
 
-Categories are fixed IDs. `ytasky categories` lists them:
+Categories are fixed. Give one by its ID or its name, in the CLI and in the MCP tools; `ytasky categories` lists them with their Japanese names, which work, too:
 
-| ID | Use |
-|----|-----|
-| 1 | Sleep |
-| 2 | Meals |
-| 3 | Work and development |
-| 4 | Study and classes |
-| 5 | Exercise |
-| 6 | Getting ready and free time |
-| 7 | Breaks |
-| 8 | Commuting |
-| 9 | Errands |
+| ID | Name | Use |
+|----|------|-----|
+| 1 | `sleep` | Sleep |
+| 2 | `meal` | Meals |
+| 3 | `work` | Work and development |
+| 4 | `study` | Study and classes |
+| 5 | `exercise` | Exercise |
+| 6 | `personal` | Getting ready and free time |
+| 7 | `break` | Breaks |
+| 8 | `commute` | Commuting |
+| 9 | `errand` | Errands |
 
 ### MCP server
 

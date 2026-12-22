@@ -562,6 +562,41 @@ pub fn load_categories(db: &Database) -> Result<Vec<crate::model::Category>> {
     Ok(table.list().iter().map(|r| record_to_category(r)).collect())
 }
 
+/// English names of the seeded categories, in the order of their ids.
+const CATEGORY_NAMES: [&str; 9] =
+    ["sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand"];
+
+/// Finds the category a user named by its id, its name or its English name.
+pub fn resolve_category(db: &Database, input: &str) -> Result<String> {
+    let input = input.trim();
+    let english = |id: &str| -> Option<&str> {
+        let index = id.parse::<usize>().ok()?.checked_sub(1)?;
+        CATEGORY_NAMES.get(index).copied()
+    };
+    let categories = load_categories(db)?;
+    let found = categories.iter().find(|c| {
+        c.id == input
+            || c.name == input
+            || english(&c.id).is_some_and(|name| name.eq_ignore_ascii_case(input))
+    });
+    match found {
+        Some(category) => Ok(category.id.clone()),
+        None => {
+            let choices: Vec<String> = categories
+                .iter()
+                .map(|c| match english(&c.id) {
+                    Some(name) => format!("{} {} ({name})", c.id, c.name),
+                    None => format!("{} {}", c.id, c.name),
+                })
+                .collect();
+            anyhow::bail!(
+                "カテゴリ「{input}」がありません。番号か名前で指定してください: {}",
+                choices.join(", ")
+            )
+        }
+    }
+}
+
 pub fn load_recurrences(db: &Database) -> Result<Vec<crate::model::Recurrence>> {
     let table = db.table("recurrences")?;
     let mut recs: Vec<_> = table.list().iter().map(|r| record_to_recurrence(r)).collect();

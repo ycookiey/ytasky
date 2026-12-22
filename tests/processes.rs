@@ -62,6 +62,40 @@ fn commands_running_at_the_same_time_all_succeed() {
     assert_eq!(titles(tmp.path(), day), want);
 }
 
+/// Categories are accepted by id, English name and Japanese name everywhere.
+#[test]
+fn category_names_are_accepted() {
+    let tmp = init();
+    let day = "2027-03-01";
+    let categories = || -> Vec<String> {
+        let out = run(tmp.path(), &["list", "--date", day]);
+        let tasks: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let tasks = tasks.as_array().unwrap();
+        tasks.iter().map(|t| t["category_id"].as_str().unwrap().to_string()).collect()
+    };
+    for category in ["3", "work", "Study", "開発・仕事", "errand"] {
+        run(tmp.path(), &["add", "-t", "x", "-c", category, "-D", "30", "--date", day]);
+    }
+    assert_eq!(categories(), ["3", "3", "4", "3", "9"]);
+    run(tmp.path(), &["edit", "1", "-c", "sleep"]);
+    assert_eq!(categories()[0], "1");
+    run(tmp.path(), &["add-backlog", "-t", "x", "-c", "meal", "-D", "30"]);
+    run(tmp.path(), &["edit-backlog", "6", "-c", "break"]);
+    run(tmp.path(), &[
+        "add-recurrence", "-t", "x", "-c", "commute", "-D", "30", "-p", "daily", "--start-date", "2027-04-01",
+    ]);
+    run(tmp.path(), &["edit-recurrence", "1", "-c", "exercise"]);
+
+    let out = ytasky(tmp.path())
+        .args(["add", "-t", "x", "-c", "wrok", "-D", "30", "--date", day])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(message.contains("wrok") && message.contains("3 開発・仕事 (work)"), "{message}");
+    assert_eq!(categories().len(), 5);
+}
+
 #[cfg(feature = "mcp")]
 mod mcp {
     use super::*;
@@ -131,6 +165,46 @@ mod mcp {
             drop(self.input.take()); // the server exits when its input closes
             let _ = self.child.wait();
         }
+    }
+
+    #[test]
+    fn category_names_are_accepted_by_every_tool() {
+        let tmp = init();
+        let mut server = Server::start(tmp.path());
+        let day = "2027-03-01";
+        let names =
+            ["sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand"];
+        for name in names {
+            let task = json!({ "title": name, "category": name, "duration": 30, "date": day });
+            server.call("add_task", task);
+        }
+        let ids = |list: &Value| -> Vec<String> {
+            let tasks = list["tasks"].as_array().unwrap();
+            tasks.iter().map(|t| t["category_id"].as_str().unwrap().to_string()).collect()
+        };
+        let list = server.call("list_tasks", json!({ "date": day }));
+        assert_eq!(ids(&list), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+
+        server.call("edit_task", json!({ "id": 1, "category": "work" }));
+        server.call("add_backlog", json!({ "title": "x", "category": "study", "duration": 30 }));
+        server.call("edit_backlog", json!({ "id": 10, "category": "errand" }));
+        server.call("edit_task", json!({ "id": 2, "title": "category kept" }));
+        let list = server.call("list_tasks", json!({ "date": day }));
+        assert_eq!(ids(&list)[..2], ["3", "2"]);
+        let backlog = server.call("list_backlog", json!({}));
+        assert_eq!(ids(&backlog), ["9"]);
+
+        let rule = json!({
+            "title": "x",
+            "category": "meal",
+            "duration": 30,
+            "pattern": "daily",
+            "start_date": "2027-04-01",
+        });
+        server.call("add_recurrence", rule);
+        server.call("edit_recurrence", json!({ "id": 1, "category": "commute" }));
+        let rules = server.call("list_recurrences", json!({}));
+        assert_eq!(rules["recurrences"][0]["category_id"], "8");
     }
 
     /// The MCP server refuses a rule it could not use. One that is already saved is reported
