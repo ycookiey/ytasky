@@ -262,7 +262,7 @@ fn draw_day_column(
             "done".to_string()
         } else if let Some(actual_start) = task.actual_start {
             if is_today {
-                let elapsed = (current_minutes() - actual_start).max(0);
+                let elapsed = crate::model::minutes_between(actual_start, current_minutes());
                 format!("▶{}", format_duration(elapsed))
             } else {
                 "▶now".to_string()

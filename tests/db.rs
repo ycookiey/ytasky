@@ -788,3 +788,39 @@ fn test_unusable_recurrence_leaves_the_others_working() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("壊れた規則") && warnings[0].contains("MO,WE"), "{warnings:?}");
 }
+
+// ---- work past midnight ------------------------------------------------------
+
+#[test]
+fn test_actual_time_past_midnight_is_counted() {
+    use ytasky::history::{ToggleActualCommand, UndoManager};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let day = "2027-01-05";
+    let actual = |db: &ybasey::Database| {
+        let by_category = ytasky::db::report_by_category(db, day).unwrap()[0].actual_min;
+        let by_title = ytasky::db::report_by_title(db, day).unwrap()[0].actual_min;
+        assert_eq!(by_category, by_title);
+        by_category
+    };
+
+    // 23:50 to 08:13 the next morning, as the CLI and the MCP server record it
+    let id = ytasky::db::insert_task(&mut db, day, "睡眠", "1", 480, None).unwrap();
+    ytasky::db::update_actual(&mut db, id, Some(23 * 60 + 50), Some(8 * 60 + 13)).unwrap();
+    assert_eq!(actual(&db), 503);
+
+    // The same in the TUI: started, then completed in the morning
+    ytasky::db::update_actual(&mut db, id, Some(23 * 60 + 50), None).unwrap();
+    assert_eq!(actual(&db), 0);
+    let task = ytasky::db::load_task_by_id(&db, id).unwrap().unwrap();
+    let mut undo = UndoManager::new();
+    let done = ToggleActualCommand::new(&task, 8 * 60 + 13);
+    undo.execute_command(&mut db, Box::new(done)).unwrap();
+    assert_eq!(actual(&db), 503);
+
+    // Within a day, and completed in the minute it was started
+    ytasky::db::update_actual(&mut db, id, Some(600), Some(645)).unwrap();
+    assert_eq!(actual(&db), 45);
+    ytasky::db::update_actual(&mut db, id, Some(600), Some(600)).unwrap();
+    assert_eq!(actual(&db), 0);
+}

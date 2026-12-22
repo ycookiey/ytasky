@@ -1436,7 +1436,7 @@ pub fn report_by_category(
         let entry = agg.entry(task.category_id.clone()).or_default();
         entry.0 += task.duration_min;
         if let (Some(start), Some(end)) = (task.actual_start, task.actual_end) {
-            entry.1 += (end - start).max(0);
+            entry.1 += crate::model::minutes_between(start, end);
         }
     }
 
@@ -1479,7 +1479,7 @@ pub fn report_by_title(db: &Database, date: &str) -> Result<Vec<crate::model::Ti
         let entry = agg.entry(key).or_default();
         entry.0 += task.duration_min;
         if let (Some(start), Some(end)) = (task.actual_start, task.actual_end) {
-            entry.1 += (end - start).max(0);
+            entry.1 += crate::model::minutes_between(start, end);
         }
     }
 

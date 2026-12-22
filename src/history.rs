@@ -318,7 +318,7 @@ impl ToggleActualCommand {
     pub fn new(task: &Task, now_min: i32) -> Self {
         let (after_start, after_end) = match (task.actual_start, task.actual_end) {
             (None, None) => (Some(now_min), None),
-            (Some(start), None) => (Some(start), Some(now_min.max(start))),
+            (Some(start), None) => (Some(start), Some(now_min)),
             (Some(_), Some(_)) | (None, Some(_)) => (None, None),
         };
         Self {

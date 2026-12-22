@@ -85,6 +85,11 @@ pub struct TitleReport {
     pub actual_min: i32,
 }
 
+/// Minutes from one time of day to another. An end before the start is on the next day.
+pub fn minutes_between(start: i32, end: i32) -> i32 {
+    (end - start).rem_euclid(24 * 60)
+}
+
 /// Minutes to "HH:MM", wrapping values past 24:00 around the clock.
 pub fn format_time(minutes: i32) -> String {
     let wrapped = minutes.rem_euclid(24 * 60);
