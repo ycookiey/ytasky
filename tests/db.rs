@@ -684,3 +684,107 @@ fn test_create_recurrence_from_task() {
     let task = ytasky::db::load_task_by_id(&db, task_id).unwrap().unwrap();
     assert_eq!(task.recurrence_id, Some(rec_id));
 }
+
+// ---- rules that cannot be used -----------------------------------------------
+
+/// Adds a rule without the checks, as an older version or another tool could have saved it.
+fn insert_raw_recurrence(
+    db: &mut ybasey::Database,
+    title: &str,
+    pattern: &str,
+    data: &str,
+    start: &str,
+) {
+    let fields = [
+        ("title", title),
+        ("category_id", "1"),
+        ("duration_min", "30"),
+        ("pattern", pattern),
+        ("pattern_data", data),
+        ("start_date", start),
+    ];
+    let fields: Vec<_> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+}
+
+#[test]
+fn test_unusable_recurrences_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let day = "2027-01-05";
+    let id = ytasky::db::insert_recurrence(
+        &mut db, "毎日", "1", 30, None, "daily", None, day, None,
+    )
+    .unwrap();
+
+    let bad = [
+        ("weekly", Some("MO,WE"), day, None),
+        ("weekly", Some("none"), day, None),
+        ("weekly", Some("[1,3]"), day, None),
+        ("weekly", None, day, None),
+        ("weekly", Some(r#"{"days":[]}"#), day, None),
+        ("weekly", Some(r#"{"days":[0]}"#), day, None),
+        ("weekly", Some(r#"{"days":[1,8]}"#), day, None),
+        ("monthly", None, day, None),
+        ("monthly", Some(r#"{"days":[32]}"#), day, None),
+        ("monthly", Some(r#"{"days":[8],"setpos":1}"#), day, None),
+        ("monthly", Some(r#"{"days":[2],"setpos":0}"#), day, None),
+        ("monthly", Some(r#"{"days":[2],"setpos":6}"#), day, None),
+        ("monthly", Some(r#"{"setpos":-1}"#), day, None),
+        ("daily", Some(r#"{"interval":0}"#), day, None),
+        ("yearly", None, day, None),
+        ("daily", None, "2027-1-5", None),
+        ("daily", None, "2027/01/05", None),
+        ("daily", None, "2027-02-30", None),
+        ("daily", None, day, Some("2027-3-1")),
+    ];
+    for (pattern, data, start, end) in bad {
+        let case = format!("{pattern} {data:?} {start} {end:?}");
+        assert!(
+            ytasky::db::insert_recurrence(&mut db, "x", "1", 30, None, pattern, data, start, end)
+                .is_err(),
+            "add {case}"
+        );
+        assert!(
+            ytasky::db::update_recurrence(
+                &mut db, id, "x", "1", 30, None, pattern, data, start, end
+            )
+            .is_err(),
+            "edit {case}"
+        );
+    }
+    let recs = ytasky::db::load_recurrences(&db).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!((recs[0].title.as_str(), recs[0].pattern.as_str()), ("毎日", "daily"));
+
+    let good = [
+        ("daily", Some(r#"{"interval":2}"#), None),
+        ("weekly", Some(r#"{"days":[1,7]}"#), Some("2027-03-01")),
+        ("monthly", Some(r#"{"days":[1,31]}"#), None),
+        ("monthly", Some(r#"{"days":[5],"setpos":-1,"interval":3}"#), None),
+    ];
+    for (pattern, data, end) in good {
+        ytasky::db::insert_recurrence(&mut db, "x", "1", 30, None, pattern, data, day, end)
+            .unwrap_or_else(|e| panic!("{pattern} {data:?}: {e:#}"));
+    }
+    assert!(ytasky::recurrence::rule_warnings(&db).unwrap().is_empty());
+}
+
+#[test]
+fn test_unusable_recurrence_leaves_the_others_working() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    insert_raw_recurrence(&mut db, "壊れた規則", "weekly", "MO,WE", "2027-01-01");
+    ytasky::db::insert_recurrence(
+        &mut db, "毎日", "1", 30, None, "daily", None, "2027-01-01", None,
+    )
+    .unwrap();
+    ytasky::db::insert_task(&mut db, "2027-01-05", "予定", "1", 30, None).unwrap();
+
+    let tasks = ytasky::db::load_tasks(&mut db, "2027-01-05").unwrap();
+    let titles: Vec<_> = tasks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["予定", "毎日"]);
+    let warnings = ytasky::recurrence::rule_warnings(&db).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("壊れた規則") && warnings[0].contains("MO,WE"), "{warnings:?}");
+}

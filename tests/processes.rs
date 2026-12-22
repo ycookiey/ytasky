@@ -133,6 +133,49 @@ mod mcp {
         }
     }
 
+    /// The MCP server refuses a rule it could not use. One that is already saved is reported
+    /// next to the tasks of the day.
+    #[test]
+    fn unusable_recurrence_is_refused_or_reported() {
+        let tmp = init();
+        let mut server = Server::start(tmp.path());
+        let rule = |data: &str| {
+            json!({
+                "title": "週次",
+                "category": "3",
+                "duration": 30,
+                "pattern": "weekly",
+                "pattern_data": data,
+                "start_date": "2027-01-04",
+            })
+        };
+        let reply = server.request(
+            "tools/call",
+            json!({ "name": "add_recurrence", "arguments": rule("MO,WE") }),
+        );
+        let message = reply["error"]["message"].as_str().unwrap_or_else(|| panic!("{reply}"));
+        assert!(message.contains("MO,WE") && message.contains("days"), "{message}");
+        server.call("add_recurrence", rule(r#"{"days":[1,3]}"#));
+
+        let mut db = ybasey::Database::open(&tmp.path().join("data"), Some("other")).unwrap();
+        let fields = [
+            ("title", "壊れた規則"),
+            ("category_id", "3"),
+            ("duration_min", "30"),
+            ("pattern", "weekly"),
+            ("pattern_data", "none"),
+            ("start_date", "2027-01-04"),
+        ];
+        let fields: Vec<_> =
+            fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+
+        let day = server.call("list_tasks", json!({ "date": "2027-01-04" }));
+        assert_eq!(day["tasks"].as_array().unwrap().len(), 1);
+        assert!(day["warnings"][0].as_str().unwrap().contains("壊れた規則"), "{day}");
+        assert_eq!(titles(tmp.path(), "2027-01-06"), ["週次"]);
+    }
+
     /// Three servers and a CLI add 126 tasks at the same time; all of them stay, and every
     /// server sees them all.
     #[test]

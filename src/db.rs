@@ -1158,6 +1158,7 @@ pub fn insert_recurrence(
     start_date: &str,
     end_date: Option<&str>,
 ) -> Result<i64> {
+    crate::recurrence::check_rule(pattern, pattern_data, start_date, end_date)?;
     let mut fields = vec![
         ("title".into(), title.into()),
         ("category_id".into(), category_id.into()),
@@ -1191,6 +1192,7 @@ pub fn update_recurrence(
     start_date: &str,
     end_date: Option<&str>,
 ) -> Result<()> {
+    crate::recurrence::check_rule(pattern, pattern_data, start_date, end_date)?;
     let mut fields = vec![
         ("title".into(), title.into()),
         ("category_id".into(), category_id.into()),
@@ -1304,7 +1306,8 @@ fn missing_recurrences(db: &Database, date: &str) -> Result<Vec<crate::model::Re
         if rec.start_date.as_str() > date || rec.end_date.as_deref().is_some_and(|end| end < date) {
             continue;
         }
-        if !crate::recurrence::matches_recurrence_pattern(&rec, target_date)? {
+        // A rule that cannot be read is skipped; see recurrence::rule_warnings
+        if !crate::recurrence::matches_recurrence_pattern(&rec, target_date).unwrap_or(false) {
             continue;
         }
         let rec_id = rec.id.to_string();

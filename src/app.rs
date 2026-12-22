@@ -245,6 +245,10 @@ impl App {
         // with manual_count=0 and github_count>0, cursor=0 points at a hidden GitHub row.
         app.clamp_cursors();
         app.refresh_recurrences()?;
+        let warnings = crate::recurrence::rule_warnings(&app.db)?;
+        if !warnings.is_empty() {
+            app.status_message = Some(warnings.join(" | "));
+        }
         Ok(app)
     }
 

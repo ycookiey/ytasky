@@ -344,6 +344,9 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
         Commands::List { date } => {
             let date = date.unwrap_or_else(today);
             let tasks = db::load_tasks(db, &date)?;
+            for warning in crate::recurrence::rule_warnings(db)? {
+                eprintln!("ytasky: {warning}");
+            }
             print_json(&tasks);
         }
         Commands::Add {

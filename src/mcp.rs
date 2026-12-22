@@ -397,7 +397,12 @@ impl YtaskyMcpServer {
         let date = params.date.unwrap_or_else(today);
         let mut db = self.db().await?;
         let tasks = db::load_tasks(&mut db, &date).map_err(db_err)?;
-        ok_json(json!({ "date": date, "tasks": serialize_tasks(&tasks) }))
+        let mut result = json!({ "date": date, "tasks": serialize_tasks(&tasks) });
+        let warnings = crate::recurrence::rule_warnings(&db).map_err(db_err)?;
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        ok_json(result)
     }
 
     #[tool(
@@ -620,7 +625,7 @@ impl YtaskyMcpServer {
     }
 
     #[tool(
-        description = "Add a recurrence rule. Pattern must be one of: daily, weekly, monthly. pattern_data may contain JSON like {\"days\":[1,3,5],\"interval\":2,\"setpos\":-1}. If pattern_data is omitted, interval/setpos build it."
+        description = "Add a recurrence rule. Pattern must be one of: daily, weekly, monthly. weekly and monthly need pattern_data with days: weekdays 1 (Mon) to 7 (Sun) for weekly, e.g. {\"days\":[1,3,5],\"interval\":2}; days of the month for monthly, e.g. {\"days\":[15]}; or, for the Nth (1 to 5) or last (-1) weekday of the month, a weekday with setpos, e.g. {\"days\":[2],\"setpos\":-1}. For daily, interval alone is enough."
     )]
     async fn add_recurrence(
         &self,

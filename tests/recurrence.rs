@@ -416,3 +416,29 @@ fn test_undo_manager_max_size() {
     }
     assert_eq!(manager.undo_len(), 100);
 }
+
+/// A saved rule that cannot be read does not stop the others from being expanded.
+#[test]
+fn test_expand_skips_unusable_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _config = setup_horizon_env();
+    let mut db = setup_db(tmp.path());
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    for data in ["[1,3]", "MO,WE"] {
+        let fields = [
+            ("title", "壊れた規則"),
+            ("category_id", "1"),
+            ("duration_min", "30"),
+            ("pattern", "daily"),
+            ("pattern_data", data),
+            ("start_date", today.as_str()),
+        ];
+        let fields: Vec<_> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+    }
+    insert_recurrence(&mut db, "daily task", "daily", None, &today, None);
+
+    let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
+    assert!((730..=732).contains(&result.total_inserted), "{}", result.total_inserted);
+    assert_eq!(ytasky::recurrence::rule_warnings(&db).unwrap().len(), 2);
+}

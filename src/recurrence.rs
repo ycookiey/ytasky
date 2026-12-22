@@ -1,6 +1,6 @@
 //! Recurrence expansion: rules are materialized as task rows up to a persisted horizon date, and later runs expand only the range past it.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -151,12 +151,68 @@ pub fn matches_recurrence_pattern(rec: &Recurrence, target_date: NaiveDate) -> R
     }
 }
 
+/// Checks a rule before it is saved: a rule that cannot be read, or that never falls on any
+/// date, is an error that says what to change.
+pub fn check_rule(
+    pattern: &str,
+    pattern_data: Option<&str>,
+    start_date: &str,
+    end_date: Option<&str>,
+) -> Result<()> {
+    let pd = parse_pattern_data(pattern_data)?;
+    if pd.interval == Some(0) {
+        bail!("interval は 1 以上で指定してください");
+    }
+    let days = pd.days.unwrap_or_default();
+    let days_within = |max: u8| !days.is_empty() && days.iter().all(|d| (1..=max).contains(d));
+    match (pattern, pd.setpos) {
+        ("daily", _) => {}
+        ("weekly", _) if days_within(7) => {}
+        ("weekly", _) => bail!(
+            "weekly は pattern_data の days に曜日を 1(月)〜7(日)で指定してください。例: {{\"days\":[1,3,5]}}"
+        ),
+        ("monthly", None) if days_within(31) => {}
+        ("monthly", None) => bail!(
+            "monthly は pattern_data の days に日付を 1〜31 で指定してください。例: {{\"days\":[15]}}"
+        ),
+        ("monthly", Some(n)) if days_within(7) && (1..=5).contains(&n.unsigned_abs()) => {}
+        ("monthly", Some(_)) => bail!(
+            "setpos を使う monthly は、days に曜日を 1(月)〜7(日)、setpos に 1〜5 または -1〜-5 で指定してください。例: {{\"days\":[2],\"setpos\":-1}}"
+        ),
+        _ => bail!("pattern は daily・weekly・monthly のどれかを指定してください: {pattern}"),
+    }
+    // Dates are compared as text, so 2027-1-5 would sort after 2027-01-05
+    for (name, date) in [("start_date", Some(start_date)), ("end_date", end_date)] {
+        if let Some(date) = date
+            && !NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
+        {
+            bail!("{name} は YYYY-MM-DD で指定してください: {date}");
+        }
+    }
+    Ok(())
+}
+
+/// One message for each saved rule that [`check_rule`] refuses. Such a rule can generate too
+/// few tasks or none; the other rules are not affected.
+pub fn rule_warnings(db: &Database) -> Result<Vec<String>> {
+    Ok(crate::db::load_recurrences(db)?
+        .iter()
+        .filter_map(|r| {
+            check_rule(&r.pattern, r.pattern_data.as_deref(), &r.start_date, r.end_date.as_deref())
+                .err()
+                .map(|e| format!("繰り返し {} ({}) の設定が不正です: {e}", r.id, r.title))
+        })
+        .collect())
+}
+
 fn parse_pattern_data(pattern_data: Option<&str>) -> Result<crate::model::PatternData> {
     let Some(raw) = pattern_data else {
         return Ok(crate::model::PatternData::default());
     };
     serde_json::from_str::<crate::model::PatternData>(raw)
-        .with_context(|| format!("pattern_data の JSON が不正です: {raw}"))
+        .with_context(|| {
+            format!("pattern_data の JSON が不正です: {raw} (例: {{\"days\":[1,3,5],\"interval\":2}})")
+        })
 }
 
 /// Last day (1-31) of the given month
@@ -322,22 +378,10 @@ fn expand_recurrences_locked(db: &mut Database) -> Result<ExpandResult> {
     let mut all_records: Vec<NewRecord> = Vec::new();
 
     for rec in &recurrences {
-        let expand_to = match &rec.end_date {
-            Some(ed) => {
-                let ed = NaiveDate::parse_from_str(ed, "%Y-%m-%d")
-                    .with_context(|| format!("end_date の形式が不正です: {ed}"))?;
-                std::cmp::min(ed, target_horizon)
-            }
-            None => target_horizon,
-        };
-        let start = NaiveDate::parse_from_str(&rec.start_date, "%Y-%m-%d")
-            .with_context(|| format!("start_date の形式が不正です: {}", rec.start_date))?;
-        let from = std::cmp::max(expand_from, start);
-        if from > expand_to {
+        // A rule that cannot be read is skipped; see rule_warnings
+        let Ok(dates) = dates_to_expand(rec, expand_from, target_horizon) else {
             continue;
-        }
-
-        let dates = generate_dates_for_recurrence(rec, from, expand_to)?;
+        };
         let exc_set = exceptions.get(&rec.id);
         let exist_set = existing.get(&rec.id);
 
@@ -383,6 +427,18 @@ fn expand_recurrences_locked(db: &mut Database) -> Result<ExpandResult> {
         total_inserted: total,
         elapsed_ms: start_time.elapsed().as_millis() as u64,
     })
+}
+
+/// The rule's dates in from..=to that are also within its start and end dates.
+fn dates_to_expand(rec: &Recurrence, from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>> {
+    let end = match &rec.end_date {
+        Some(ed) => NaiveDate::parse_from_str(ed, "%Y-%m-%d")
+            .with_context(|| format!("end_date の形式が不正です: {ed}"))?,
+        None => to,
+    };
+    let start = NaiveDate::parse_from_str(&rec.start_date, "%Y-%m-%d")
+        .with_context(|| format!("start_date の形式が不正です: {}", rec.start_date))?;
+    generate_dates_for_recurrence(rec, from.max(start), to.min(end))
 }
 
 // ---- replace_future_tasks -----------------------------------------------------
