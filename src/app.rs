@@ -1597,7 +1597,8 @@ impl App {
         }
 
         if form.deadline_input.chars().all(|c| c.is_ascii_digit()) {
-            return Ok(Some(parse_absolute_deadline(&form.deadline_input)?));
+            let today = Local::now().date_naive();
+            return Ok(Some(parse_absolute_deadline(&form.deadline_input, today)?));
         }
 
         bail!("期限入力が不正です（MMDD / MMDDhh / Nd/Nw/Nm）");
@@ -1616,7 +1617,7 @@ impl App {
             return;
         }
 
-        match parse_absolute_deadline(&form.deadline_input) {
+        match parse_absolute_deadline(&form.deadline_input, Local::now().date_naive()) {
             Ok(value) => {
                 form.deadline = Some(value);
                 if form.deadline_input.len() == 6 {
@@ -2537,7 +2538,9 @@ impl Command for DeleteBacklogCommand {
     }
 }
 
-fn parse_absolute_deadline(raw: &str) -> anyhow::Result<String> {
+/// Reads MMDD or MMDDhh as the next such date, today included: in December, 0110 is in
+/// the next year.
+pub(crate) fn parse_absolute_deadline(raw: &str, today: NaiveDate) -> anyhow::Result<String> {
     if raw.len() != 4 && raw.len() != 6 {
         bail!("期限は MMDD または MMDDhh で入力してください");
     }
@@ -2547,8 +2550,11 @@ fn parse_absolute_deadline(raw: &str) -> anyhow::Result<String> {
 
     let month: u32 = raw[0..2].parse().context("月が不正です")?;
     let day: u32 = raw[2..4].parse().context("日が不正です")?;
-    let year = Local::now().year();
-    let date = NaiveDate::from_ymd_opt(year, month, day).context("日付が不正です")?;
+    let date = [today.year(), today.year() + 1]
+        .into_iter()
+        .filter_map(|year| NaiveDate::from_ymd_opt(year, month, day))
+        .find(|date| *date >= today)
+        .context("日付が不正です")?;
 
     if raw.len() == 4 {
         return Ok(date.format("%Y-%m-%d").to_string());
@@ -3129,6 +3135,27 @@ mod tests {
         assert!(matches!(app.input_mode, InputMode::Normal));
         assert!(app.cursor_tasks().is_empty());
         assert!(app.status_message.unwrap().contains("削除"));
+    }
+
+    #[test]
+    fn typed_deadline_is_the_next_such_date() {
+        let on = |today: &str, raw: &str| {
+            parse_absolute_deadline(raw, NaiveDate::parse_from_str(today, "%Y-%m-%d").unwrap())
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(on("2026-12-22", "0110"), Ok("2027-01-10".into()));
+        assert_eq!(on("2026-12-22", "011009"), Ok("2027-01-10 09:00".into()));
+        assert_eq!(on("2026-12-22", "1222"), Ok("2026-12-22".into()));
+        assert_eq!(on("2026-12-22", "122200"), Ok("2026-12-22 00:00".into()));
+        assert_eq!(on("2026-12-22", "1221"), Ok("2027-12-21".into()));
+        assert_eq!(on("2026-12-22", "1231"), Ok("2026-12-31".into()));
+        // February 29: this year, next year, or neither
+        assert_eq!(on("2028-01-10", "0229"), Ok("2028-02-29".into()));
+        assert_eq!(on("2027-12-22", "0229"), Ok("2028-02-29".into()));
+        assert!(on("2026-12-22", "0229").is_err());
+        assert!(on("2028-03-01", "0229").is_err());
+        assert!(on("2026-12-22", "1301").is_err());
+        assert!(on("2026-12-22", "011024").is_err());
     }
 
     #[test]

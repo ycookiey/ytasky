@@ -1170,7 +1170,11 @@ fn draw_task_form_modal(f: &mut Frame, app: &App, form: &TaskFormState) {
 
     lines.push(Line::from(""));
     let deadline_display = if !form.deadline_input.is_empty() {
-        form.deadline_input.clone()
+        let today = chrono::Local::now().date_naive();
+        match crate::app::parse_absolute_deadline(&form.deadline_input, today) {
+            Ok(date) => format!("{} → {date}", form.deadline_input),
+            Err(_) => form.deadline_input.clone(),
+        }
     } else {
         form.deadline.clone().unwrap_or_else(|| "---".to_string())
     };
