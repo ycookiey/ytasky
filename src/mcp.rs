@@ -795,7 +795,7 @@ impl YtaskyMcpServer {
     }
 
     #[tool(
-        description = "Import Google Calendar events into ytasky tasks/recurrences for the given date range. Single events become fixed_start tasks; recurring events become recurrences when the RRULE is supported, otherwise their instances become individual tasks. Idempotent via external_id."
+        description = "Import Google Calendar events into ytasky tasks/recurrences for the given date range. Single events become fixed_start tasks; recurring events become recurrences when the RRULE is supported, otherwise their instances become individual tasks. Idempotent via external_id. When a recurring event has changed, its tasks from tomorrow on change as with edit_recurrence."
     )]
     async fn import_gcal(
         &self,

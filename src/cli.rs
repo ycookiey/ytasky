@@ -167,7 +167,7 @@ pub enum Commands {
         #[arg(long)]
         end_date: Option<String>,
     },
-    /// 繰り返しルール編集
+    /// 繰り返しルール編集(明日以降の未着手のタスクにも反映)
     EditRecurrence {
         /// ルールID
         id: i64,
@@ -195,7 +195,7 @@ pub enum Commands {
         #[arg(long)]
         end_date: Option<String>,
     },
-    /// 繰り返しルール削除
+    /// 繰り返しルール削除(明日以降の未着手のタスクも削除)
     DeleteRecurrence {
         /// ルールID
         id: i64,
