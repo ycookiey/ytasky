@@ -82,7 +82,7 @@ Categories are fixed. Give one by its ID or its name, in the CLI and in the MCP 
 A rule generates its tasks, and later changes to the rule reach them:
 
 - Changing a rule also changes its tasks from tomorrow on. They get the new title, category, duration and start time, and disappear from days the rule no longer covers. Today and earlier days stay as they are
-- Deleting a rule also deletes its tasks from tomorrow on. In the TUI, `u` brings the rule and its tasks back; the CLI and the MCP tools have no undo
+- Deleting a rule also deletes its tasks from tomorrow on. In the TUI, `u` brings the rule and its tasks back; the CLI and the MCP tools have no undo. Changing a rule cannot be undone, not even with `u` in the TUI
 - Both leave alone the tasks you have changed one by one (title, category, duration or start time) or started. The result shows how many tasks changed, and the dates of those left alone
 - A task you delete, send to the backlog or move to another day is not generated again on its old day. After a move to another day, it no longer belongs to the rule
 
@@ -96,7 +96,7 @@ A rule generates its tasks, and later changes to the rule reach them:
 
 ### Google Calendar
 
-`ytasky gcal-login` opens the browser to sign in with Google and asks for read-only access to your calendars. After that, `ytasky import-gcal` (or `G` in the TUI) imports the events from today to 30 days ahead as tasks with fixed start times; `--from`, `--to`, `--calendar` and `--category` change the range, calendar and category. A recurring event becomes a recurring task when ytasky supports its rule, and one task per occurrence otherwise. All-day events are skipped. Importing again updates the tasks instead of adding duplicates. When a recurring event has changed in Google Calendar, its tasks follow as described in [Recurring tasks](#recurring-tasks). A rule you have changed in ytasky goes back to the title, time and category of the import.
+`ytasky gcal-login` opens the browser to sign in with Google and asks for read-only access to your calendars. After that, `ytasky import-gcal` (or `G` in the TUI) imports the events from today to 30 days ahead as tasks with fixed start times; `--from`, `--to`, `--calendar` and `--category` change the range, calendar and category. A recurring event becomes a recurring task when ytasky supports its rule, and one task per occurrence otherwise. All-day events are skipped. Importing again updates the tasks instead of adding duplicates. When a recurring event has changed in Google Calendar, its tasks follow as described in [Recurring tasks](#recurring-tasks). The next import overwrites any change you made to an imported rule in ytasky, including its days and end date. The category becomes the one given to that import; `G` and the import at startup always use 6.
 
 When a token is saved, the TUI imports the next 7 days in the background at startup.
 
