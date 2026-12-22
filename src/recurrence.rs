@@ -545,7 +545,8 @@ pub fn update_future_tasks(
 }
 
 /// Removes the tasks after `today` that are as the rule generated them and not started.
-/// Called right before the rule itself is deleted, which unlinks the tasks that stay.
+/// Called right before the rule itself is deleted. The tasks that stay are unlinked here, in
+/// one write: the deletion of the rule would rewrite the table once for each of them.
 pub fn remove_future_tasks(
     db: &mut Database,
     rule: &Recurrence,
@@ -555,7 +556,19 @@ pub fn remove_future_tasks(
         let (leave, kept) = future_tasks(db, rule, today)?;
         let days = leave.iter().map(|t| t.date.clone()).collect();
         let (mut ops, _) = crate::db::order_without(db, &days, &ids(&leave))?;
-        ops.extend(leave.iter().map(|t| Op::Delete { id: t.id as u64 }));
+        let removed = ids(&leave);
+        let linked = db
+            .table("tasks")?
+            .find_by_field("recurrence_id", &rule.id.to_string());
+        ops.extend(linked.into_iter().map(|r| {
+            if removed.contains(&(r.id as i64)) {
+                return Op::Delete { id: r.id };
+            }
+            Op::Update {
+                id: r.id,
+                fields: vec![("recurrence_id".into(), "_".into())],
+            }
+        }));
         if !ops.is_empty() {
             db.batch("tasks", ops)?;
         }

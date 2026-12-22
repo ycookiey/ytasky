@@ -771,6 +771,11 @@ fn test_deleted_rule_removes_unchanged_tasks_from_tomorrow() {
     for (day, tasks) in days.iter().zip([2, 2, 1, 2, 1]) {
         assert_eq!(saved(&db, day).len(), tasks, "{day}");
     }
+    let links = |db: &ybasey::Database| {
+        let tasks = db.table("tasks").unwrap();
+        tasks.find_by_field("recurrence_id", &id.to_string()).len()
+    };
+    assert_eq!(links(&db), 0);
     let left = ytasky::db::load_tasks(&mut db, "2028-01-01").unwrap();
     assert_eq!(
         (left[0].recurrence_id, left[0].sort_order),
