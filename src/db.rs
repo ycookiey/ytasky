@@ -412,8 +412,13 @@ fn next_sort_order_for_backlog(db: &Database) -> Result<i32> {
 // ---- Normalize helpers ----------------------------------------------------------
 
 fn normalize_sort_order(db: &mut Database, date: &str) -> Result<()> {
+    normalize_days(db, &HashSet::from([date.to_string()]))
+}
+
+/// Numbers the tasks of each date from 0 without gaps.
+pub(crate) fn normalize_days(db: &mut Database, dates: &HashSet<String>) -> Result<()> {
     locked(db, |db| {
-        let (ops, _) = order_without(db, &HashSet::from([date.to_string()]), &HashSet::new())?;
+        let (ops, _) = order_without(db, dates, &HashSet::new())?;
         if !ops.is_empty() {
             db.batch("tasks", ops)?;
         }
@@ -1361,11 +1366,17 @@ pub(crate) fn follow_rule_change(
     crate::recurrence::update_future_tasks(db, old, &new, today, horizon)
 }
 
-/// Deletes a recurrence. The schema cascades: its exceptions are deleted and
-/// tasks.recurrence_id is set to null.
-pub fn delete_recurrence(db: &mut Database, id: i64) -> Result<()> {
-    db.delete("recurrences", id as u64)?;
-    Ok(())
+/// Deletes a recurrence and its tasks from tomorrow on that are not started and still are as
+/// the rule generated them. The other tasks stay without a rule. The schema cascades: the
+/// exceptions are deleted and tasks.recurrence_id is set to null.
+pub fn delete_recurrence(db: &mut Database, id: i64) -> Result<FutureTasks> {
+    locked(db, |db| {
+        let rule = load_recurrence_by_id(db, id)?.context("繰り返しルールが見つからない")?;
+        let today = chrono::Local::now().date_naive();
+        let tasks = crate::recurrence::remove_future_tasks(db, &rule, today)?;
+        db.delete("recurrences", id as u64)?;
+        Ok(tasks)
+    })
 }
 
 /// Turns an existing task into a recurrence.

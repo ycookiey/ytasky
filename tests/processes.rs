@@ -433,6 +433,119 @@ mod mcp {
         );
     }
 
+    /// `delete_recurrence` removes the unchanged tasks from tomorrow on, in the MCP server and
+    /// the CLI.
+    #[test]
+    fn deleted_rule_takes_its_future_tasks_along() {
+        let tmp = init();
+        let mut server = Server::start(tmp.path());
+        let mut other = Server::start(tmp.path());
+        let days: Vec<String> = (-1..5).map(day).collect();
+        for cli in [false, true] {
+            let rule = daily_rule(&mut server);
+            let ids: Vec<i64> = days
+                .iter()
+                .map(|d| starts(&mut server, d).last().unwrap().0)
+                .collect();
+            server.call("edit_task", json!({ "id": ids[2], "duration": 60 }));
+            server.call("start_task", json!({ "id": ids[3] }));
+
+            let result = if cli {
+                let out = run(tmp.path(), &["delete-recurrence", &rule.to_string()]);
+                serde_json::from_slice(&out.stdout).unwrap()
+            } else {
+                other.call("delete_recurrence", json!({ "id": rule }))
+            };
+            let left: Vec<usize> = days.iter().map(|d| starts(&mut server, d).len()).collect();
+            assert_eq!(left, [1, 1, 1, 1, 0, 0]);
+            assert_eq!(
+                (&result["removed"], &result["kept"]),
+                (&json!(2), &json!(2))
+            );
+            assert_eq!(result["kept_dates"], json!([days[2], days[3]]));
+            for id in &ids[..4] {
+                server.call("delete_task", json!({ "id": id }));
+            }
+        }
+        let reply = server.request(
+            "tools/call",
+            json!({ "name": "delete_recurrence", "arguments": { "id": 99 } }),
+        );
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+
+    /// Three servers change a rule, add tasks and list the days at the same time, and one of
+    /// them deletes a second rule. No added task is lost, and every day ends with one task of
+    /// the rule, as last changed.
+    #[test]
+    fn rule_changes_and_additions_at_the_same_time_lose_nothing() {
+        let tmp = init();
+        let mut servers: Vec<Server> = (0..3).map(|_| Server::start(tmp.path())).collect();
+        let days: Vec<String> = (1..11).map(day).collect();
+        let rule = daily_rule(&mut servers[0]);
+        let gone = daily_rule(&mut servers[0]);
+        for d in &days {
+            assert_eq!(starts(&mut servers[0], d).len(), 2);
+        }
+        std::thread::scope(|s| {
+            for (w, server) in servers.iter_mut().enumerate() {
+                let days = &days;
+                s.spawn(move || {
+                    for i in 0..30 {
+                        let d = &days[(i * 7 + w) % days.len()];
+                        let mut task = json!({
+                            "title": format!("add{w}-{i:02}"),
+                            "category": "4",
+                            "duration": 15,
+                            "date": d,
+                        });
+                        if i % 3 == 0 {
+                            task["fixed_start"] = json!(format!("{:02}:30", 8 + i % 12));
+                        }
+                        server.call("add_task", task);
+                        if i % 2 == w % 2 {
+                            let start = format!("{:02}:{:02}", 14 + w, i);
+                            server.call(
+                                "edit_recurrence",
+                                json!({ "id": rule, "fixed_start": start }),
+                            );
+                        }
+                        if i == 15 && w == 1 {
+                            server.call("delete_recurrence", json!({ "id": gone }));
+                        }
+                        server.call("list_tasks", json!({ "date": days[i % days.len()] }));
+                    }
+                });
+            }
+        });
+        let rules = servers[0].call("list_recurrences", json!({}));
+        assert_eq!(rules["recurrences"].as_array().unwrap().len(), 1);
+        let start = rules["recurrences"][0]["fixed_start"].as_i64().unwrap();
+        let start = format!("{:02}:{:02}", start / 60, start % 60);
+        let mut want: Vec<String> = (0..3)
+            .flat_map(|w| (0..30).map(move |i| format!("add{w}-{i:02}")))
+            .collect();
+        want.sort();
+        for server in &mut servers {
+            let mut added = Vec::new();
+            for d in &days {
+                let list = server.call("list_tasks", json!({ "date": d }));
+                let mut of_rule = Vec::new();
+                for (i, task) in list["tasks"].as_array().unwrap().iter().enumerate() {
+                    assert_eq!(task["sort_order"], i, "{d}");
+                    if task["title"] == "毎日" {
+                        of_rule.push(task["fixed_start"].as_str().unwrap().to_string());
+                    } else {
+                        added.push(task["title"].as_str().unwrap().to_string());
+                    }
+                }
+                assert_eq!(of_rule, [start.clone()], "{d}");
+            }
+            added.sort();
+            assert_eq!(added, want);
+        }
+    }
+
     /// Three servers and a CLI add 126 tasks at the same time; all of them stay, and every
     /// server sees them all.
     #[test]

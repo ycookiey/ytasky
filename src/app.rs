@@ -4,7 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ybasey::Database;
 
 use crate::history::{
-    Command, DeleteTaskCommand, ReorderTaskCommand, ToggleActualCommand, UndoManager,
+    Command, DeleteRecurrenceCommand, DeleteTaskCommand, ReorderTaskCommand, ToggleActualCommand,
+    UndoManager,
 };
 use crate::model::{Category, CategoryReport, Recurrence, Task, TitleReport};
 
@@ -113,7 +114,6 @@ pub enum InputMode {
         task_id: i64,
         recurrence_id: i64,
         title: String,
-        date: String,
         choice: DeleteChoice,
     },
     BacklogSelect {
@@ -478,15 +478,10 @@ impl App {
                 let Some(recurrence) = self.recurrences.get(self.recurrence_cursor).cloned() else {
                     return;
                 };
-                if let Err(err) = crate::db::delete_recurrence(&mut self.db, recurrence.id)
-                    .and_then(|_| self.refresh_tasks())
-                    .and_then(|_| self.refresh_recurrences())
-                {
-                    self.status_message = Some(err.to_string());
-                } else {
-                    self.status_message =
-                        Some(format!("繰り返しルールを削除: {}", recurrence.title));
-                }
+                self.status_message = Some(
+                    self.delete_recurrence(recurrence.id, &recurrence.title)
+                        .unwrap_or_else(|err| err.to_string()),
+                );
             }
             KeyCode::Char('e') => {
                 self.status_message = Some("繰り返しルール編集は未実装です".to_string());
@@ -530,7 +525,6 @@ impl App {
                 task_id,
                 recurrence_id,
                 title,
-                date,
                 mut choice,
             } => match key.code {
                 KeyCode::Esc => self.status_message = None,
@@ -540,7 +534,6 @@ impl App {
                         task_id,
                         recurrence_id,
                         title,
-                        date,
                         choice,
                     };
                 }
@@ -550,36 +543,29 @@ impl App {
                         task_id,
                         recurrence_id,
                         title,
-                        date,
                         choice,
                     };
                 }
                 KeyCode::Enter => {
-                    let result = crate::db::locked(&mut self.db, |db| {
-                        match choice {
-                            DeleteChoice::ThisDayOnly => {
-                                crate::db::add_recurrence_exception(db, recurrence_id, &date)?
-                            }
-                            DeleteChoice::DeleteRule => {
-                                crate::db::delete_recurrence(db, recurrence_id)?
-                            }
+                    let result = match choice {
+                        DeleteChoice::ThisDayOnly => self
+                            .run_command(Box::new(DeleteTaskCommand::new(task_id)))
+                            .map(|_| None),
+                        DeleteChoice::DeleteRule => {
+                            self.delete_recurrence(recurrence_id, &title).map(Some)
                         }
-                        crate::db::delete_task(db, task_id)
-                    })
-                    .and_then(|_| self.refresh_tasks())
-                    .and_then(|_| self.refresh_recurrences());
-
-                    if let Err(err) = result {
-                        self.status_message = Some(err.to_string());
-                        self.input_mode = InputMode::ConfirmDeleteRecurrence {
-                            task_id,
-                            recurrence_id,
-                            title,
-                            date,
-                            choice,
-                        };
-                    } else {
-                        self.status_message = None;
+                    };
+                    match result {
+                        Ok(message) => self.status_message = message,
+                        Err(err) => {
+                            self.status_message = Some(err.to_string());
+                            self.input_mode = InputMode::ConfirmDeleteRecurrence {
+                                task_id,
+                                recurrence_id,
+                                title,
+                                choice,
+                            };
+                        }
                     }
                 }
                 _ => {
@@ -587,7 +573,6 @@ impl App {
                         task_id,
                         recurrence_id,
                         title,
-                        date,
                         choice,
                     };
                 }
@@ -1538,7 +1523,6 @@ impl App {
 
         let task_id = task.id;
         let title = task.title.clone();
-        let date = task.date.clone();
         let recurrence_id = task.recurrence_id;
 
         if let Some(recurrence_id) = recurrence_id {
@@ -1546,7 +1530,6 @@ impl App {
                 task_id,
                 recurrence_id,
                 title,
-                date,
                 choice: DeleteChoice::ThisDayOnly,
             };
         } else {
@@ -1871,6 +1854,17 @@ impl App {
         self.undo_manager.execute_command(&mut self.db, command)?;
         self.refresh_tasks()?;
         Ok(())
+    }
+
+    /// Deletes a rule along with its unchanged future tasks and returns the message to show.
+    fn delete_recurrence(&mut self, id: i64, title: &str) -> anyhow::Result<String> {
+        let (command, tasks) = DeleteRecurrenceCommand::run(&mut self.db, id)?;
+        self.undo_manager.record(Box::new(command));
+        self.refresh_tasks()?;
+        Ok(format!(
+            "繰り返しルールを削除: {title}{}",
+            future_tasks_text(&tasks)
+        ))
     }
 
     fn undo(&mut self) -> anyhow::Result<()> {
@@ -3254,6 +3248,120 @@ mod tests {
         );
         let message = app.status_message.unwrap();
         assert!(message.contains("削除") && message.contains(&app.day_tasks[app.col_cursor + 2].0));
+    }
+
+    /// Every task, rule and excluded day as saved, by id.
+    fn everything(db: &Database) -> Vec<String> {
+        let mut all = Vec::new();
+        for table in ["recurrences", "recurrence_exceptions", "tasks"] {
+            for r in db.table(table).unwrap().list() {
+                let mut fields = r.fields_as_strings();
+                fields.retain(|(_, value)| value != "_");
+                fields.sort();
+                all.push(format!("{table} {} {fields:?}", r.id));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// The rule is deleted from its list (d), or from one of its tasks (d, l, Enter).
+    #[test]
+    fn deleting_a_rule_can_be_undone() {
+        for from_list in [true, false] {
+            let (_tmp, mut app, mut other) = app_with_other_handle();
+            let today = Local::now().date_naive();
+            let day = |i: i64| (today + Duration::days(i)).to_string();
+            // An imported rule with a title that the data files quote
+            let title = "\"数学\"\u{3000}と 英語";
+            let rule = {
+                let start = day(-1);
+                let db = &mut app.db;
+                crate::db::insert_recurrence(
+                    db,
+                    title,
+                    "4",
+                    90,
+                    Some(780),
+                    "daily",
+                    None,
+                    &start,
+                    None,
+                )
+                .unwrap()
+            };
+            let link = vec![("external_id".into(), "gcal:primary:x".into())];
+            app.db.update("recurrences", rule as u64, link).unwrap();
+            app.refresh_tasks().unwrap();
+            app.set_view_days(9).unwrap();
+            let id = |app: &App, i: usize| app.day_tasks[app.col_cursor + i].1[0].id;
+            let (edited, started, excluded, to_backlog) =
+                (id(&app, 1), id(&app, 2), id(&app, 3), id(&app, 4));
+            crate::db::update_task(&mut app.db, edited, title, "4", 90, Some(600)).unwrap();
+            crate::db::update_actual(&mut app.db, started, Some(780), None).unwrap();
+            crate::db::delete_task(&mut app.db, excluded).unwrap();
+            crate::db::set_backlog_flag(&mut app.db, to_backlog, true).unwrap();
+            app.refresh_tasks().unwrap();
+            let before = everything(&app.db);
+
+            let press = |app: &mut App, keys: &[KeyCode]| {
+                for key in keys {
+                    app.handle_key(KeyEvent::from(*key));
+                }
+            };
+            if from_list {
+                app.focus = PanelFocus::Backlog;
+                app.backlog_tab = BacklogTab::Recurrences;
+                press(&mut app, &[KeyCode::Char('d')]);
+                app.focus = PanelFocus::Table;
+            } else {
+                press(
+                    &mut app,
+                    &[KeyCode::Char('d'), KeyCode::Char('l'), KeyCode::Enter],
+                );
+            }
+            let counts = |app: &App| -> Vec<usize> {
+                app.day_tasks.iter().map(|(_, tasks)| tasks.len()).collect()
+            };
+            // Yesterday, today, the changed and the started task stay
+            let left = [0, 0, 0, 1, 1, 1, 1, 0, 0];
+            assert_eq!(counts(&app), left, "from_list: {from_list}");
+            assert!(app.recurrences.is_empty());
+            let message = app.status_message.clone().unwrap();
+            assert!(
+                message.contains(&day(1)) && message.contains(&day(2)),
+                "{message}"
+            );
+
+            // A task added elsewhere in the meantime stays through undo and redo
+            let extra = crate::db::insert_task(&mut other, &day(5), "ほか", "3", 30, None).unwrap();
+            app.undo().unwrap();
+            crate::db::delete_task(&mut other, extra).unwrap();
+            app.refresh_tasks().unwrap();
+            assert_eq!(everything(&app.db), before, "from_list: {from_list}");
+            app.redo().unwrap();
+            assert_eq!(counts(&app), left);
+            app.undo().unwrap();
+            assert_eq!(everything(&app.db), before);
+        }
+    }
+
+    /// "This day only" can be undone as well.
+    #[test]
+    fn deleting_one_day_of_a_rule_can_be_undone() {
+        let (_tmp, mut app, _other) = app_with_other_handle();
+        let today = app.cursor_date().to_string();
+        let db = &mut app.db;
+        crate::db::insert_recurrence(db, "毎日", "3", 30, None, "daily", None, &today, None)
+            .unwrap();
+        app.refresh_tasks().unwrap();
+        let before = everything(&app.db);
+        for key in [KeyCode::Char('d'), KeyCode::Enter] {
+            app.handle_key(KeyEvent::from(key));
+        }
+        assert!(app.cursor_tasks().is_empty());
+        app.undo().unwrap();
+        assert_eq!(everything(&app.db), before);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Undo/redo with the command pattern.
 
-use anyhow::{Context, Result};
-use ybasey::Database;
+use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use ybasey::engine::Record;
+use ybasey::{Database, NewRecord, Op};
 
 use crate::model::Task;
 
@@ -43,12 +45,17 @@ impl UndoManager {
         mut command: Box<dyn Command>,
     ) -> Result<()> {
         crate::db::locked(db, |db| command.execute(db))?;
+        self.record(command);
+        Ok(())
+    }
+
+    /// Adds a command that has been executed already.
+    pub fn record(&mut self, command: Box<dyn Command>) {
         if self.undo_stack.len() >= self.max_size {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(command);
         self.redo_stack.clear();
-        Ok(())
     }
 
     pub fn undo(&mut self, db: &mut Database) -> Result<bool> {
@@ -279,6 +286,141 @@ impl Command for DeleteTaskCommand {
     fn redo(&mut self, db: &mut Database) -> Result<()> {
         crate::db::delete_task(db, self.task_id)?;
         Ok(())
+    }
+}
+
+/// Deletes a recurrence together with its unchanged future tasks.
+pub struct DeleteRecurrenceCommand {
+    recurrence_id: u64,
+    /// The rule and its exceptions
+    rule: Vec<(String, String)>,
+    exceptions: Vec<Record>,
+    /// The tasks that were deleted
+    removed: Vec<Record>,
+    /// The tasks that stayed and lost their link to the rule
+    unlinked: Vec<u64>,
+    /// (id, sort_order) on the days of the deleted tasks
+    sort_orders: Vec<(i64, i32)>,
+}
+
+impl DeleteRecurrenceCommand {
+    /// Deletes the recurrence, and returns the command to record along with what happened to
+    /// the tasks.
+    pub fn run(
+        db: &mut Database,
+        recurrence_id: i64,
+    ) -> Result<(Self, crate::recurrence::FutureTasks)> {
+        crate::db::locked(db, |db| {
+            let id = recurrence_id as u64;
+            let of_rule = |db: &Database, table: &str| -> Result<Vec<Record>> {
+                let table = db.table(table)?;
+                let records = table.find_by_field("recurrence_id", &id.to_string());
+                Ok(records.into_iter().cloned().collect())
+            };
+            let rule = db
+                .table("recurrences")?
+                .get(id)
+                .context("繰り返しルールが見つかりません")?
+                .fields_as_strings();
+            let exceptions = of_rule(db, "recurrence_exceptions")?;
+            let tasks = of_rule(db, "tasks")?;
+            let mut before: HashMap<String, Vec<(i64, i32)>> = HashMap::new();
+            for task in db.table("tasks")?.list() {
+                let task = crate::db::record_to_task(task);
+                if !task.is_backlog {
+                    let day = before.entry(task.date).or_default();
+                    day.push((task.id, task.sort_order));
+                }
+            }
+
+            let result = crate::db::delete_recurrence(db, recurrence_id)?;
+
+            let left = db.table("tasks")?;
+            let (unlinked, removed): (Vec<Record>, Vec<Record>) =
+                tasks.into_iter().partition(|r| left.get(r.id).is_ok());
+            let sort_orders = removed
+                .iter()
+                .filter_map(|r| before.remove(&crate::db::record_to_task(r).date))
+                .flatten()
+                .collect();
+            let command = Self {
+                recurrence_id: id,
+                rule,
+                exceptions,
+                removed,
+                unlinked: unlinked.iter().map(|r| r.id).collect(),
+                sort_orders,
+            };
+            Ok((command, result))
+        })
+    }
+}
+
+impl Command for DeleteRecurrenceCommand {
+    fn execute(&mut self, db: &mut Database) -> Result<()> {
+        *self = Self::run(db, self.recurrence_id as i64)?.0;
+        Ok(())
+    }
+
+    fn undo(&mut self, db: &mut Database) -> Result<()> {
+        // An import since then has added the rule again: two of them would double every day
+        let link = self.rule.iter().find(|(name, _)| name == "external_id");
+        let imported_again = link.is_some_and(|(_, value)| {
+            value != "_"
+                && db
+                    .table("recurrences")
+                    .is_ok_and(|t| !t.find_by_field("external_id", value).is_empty())
+        });
+        if imported_again {
+            bail!("このルールは削除した後に再び取り込まれているため、元に戻せません");
+        }
+
+        let restore = |id: u64, fields: Vec<(String, String)>| Op::InsertWithId {
+            id,
+            record: NewRecord::from(fields),
+        };
+        let records = |list: &[Record]| -> Vec<Op> {
+            list.iter()
+                .map(|r| restore(r.id, r.fields_as_strings()))
+                .collect()
+        };
+        db.batch(
+            "recurrences",
+            vec![restore(self.recurrence_id, self.rule.clone())],
+        )?;
+        if !self.exceptions.is_empty() {
+            db.batch("recurrence_exceptions", records(&self.exceptions))?;
+        }
+
+        // Tasks deleted since then stay deleted
+        let mut ops = records(&self.removed);
+        let tasks = db.table("tasks")?;
+        ops.extend(
+            self.unlinked
+                .iter()
+                .filter(|&&id| tasks.get(id).is_ok())
+                .map(|&id| Op::Update {
+                    id,
+                    fields: vec![("recurrence_id".into(), self.recurrence_id.to_string())],
+                }),
+        );
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        crate::db::apply_sort_orders(db, &self.sort_orders)?;
+        // Tasks added to these days since then
+        crate::db::normalize_days(
+            db,
+            &self
+                .removed
+                .iter()
+                .map(|r| crate::db::record_to_task(r).date)
+                .collect(),
+        )
+    }
+
+    fn redo(&mut self, db: &mut Database) -> Result<()> {
+        self.execute(db)
     }
 }
 

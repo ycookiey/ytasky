@@ -544,6 +544,29 @@ pub fn update_future_tasks(
     })
 }
 
+/// Removes the tasks after `today` that are as the rule generated them and not started.
+/// Called right before the rule itself is deleted, which unlinks the tasks that stay.
+pub fn remove_future_tasks(
+    db: &mut Database,
+    rule: &Recurrence,
+    today: NaiveDate,
+) -> Result<FutureTasks> {
+    crate::db::locked(db, |db| {
+        let (leave, kept) = future_tasks(db, rule, today)?;
+        let days = leave.iter().map(|t| t.date.clone()).collect();
+        let (mut ops, _) = crate::db::order_without(db, &days, &ids(&leave))?;
+        ops.extend(leave.iter().map(|t| Op::Delete { id: t.id as u64 }));
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(FutureTasks {
+            removed: leave.len(),
+            kept_dates: kept.into_iter().map(|t| t.date).collect(),
+            ..Default::default()
+        })
+    })
+}
+
 /// The rule's scheduled tasks after `today`, by date: those that are as the rule generated
 /// them, and those that were changed one by one or are already started.
 fn future_tasks(

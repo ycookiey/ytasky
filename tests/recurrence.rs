@@ -740,6 +740,65 @@ fn test_moved_task_does_not_follow_the_rule() {
     assert!(saved(&db, "2027-01-05").is_empty());
 }
 
+/// The last day of February: today stays, March goes, up to and past the end of the rule.
+#[test]
+fn test_deleted_rule_removes_unchanged_tasks_from_tomorrow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let days = [
+        "2027-02-27",
+        "2027-02-28",
+        "2027-03-01",
+        "2027-03-02",
+        "2028-01-01",
+    ];
+    let id = daily_rule(&mut db, &days);
+    let other = daily_rule(&mut db, &days);
+    // A task left over after the rule was shortened by an older version
+    let end = vec![("end_date".into(), "2027-12-31".into())];
+    db.update("recurrences", id as u64, end).unwrap();
+    let edited = ytasky::db::load_tasks(&mut db, "2027-03-02").unwrap()[0].clone();
+    assert_eq!(edited.recurrence_id, Some(id));
+    ytasky::db::update_task(&mut db, edited.id, "毎日", "4", 90, None).unwrap();
+
+    let rule = ytasky::db::load_recurrence_by_id(&db, id).unwrap().unwrap();
+    let result =
+        ytasky::recurrence::remove_future_tasks(&mut db, &rule, date("2027-02-28")).unwrap();
+    assert_eq!(
+        (result.removed, result.kept_dates),
+        (2, vec!["2027-03-02".to_string()])
+    );
+    for (day, tasks) in days.iter().zip([2, 2, 1, 2, 1]) {
+        assert_eq!(saved(&db, day).len(), tasks, "{day}");
+    }
+    let left = ytasky::db::load_tasks(&mut db, "2028-01-01").unwrap();
+    assert_eq!(
+        (left[0].recurrence_id, left[0].sort_order),
+        (Some(other), 0)
+    );
+}
+
+/// Undo does not add an imported rule next to the one a later import has added.
+#[test]
+fn test_undo_of_a_deleted_rule_that_was_imported_again() {
+    use ytasky::history::{DeleteRecurrenceCommand, UndoManager};
+    let _cfg = setup_horizon_env();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let link = || vec![("external_id".to_string(), "gcal:primary:x".to_string())];
+    let rule = daily_rule(&mut db, &[]);
+    db.update("recurrences", rule as u64, link()).unwrap();
+    let mut undo = UndoManager::new();
+    undo.record(Box::new(
+        DeleteRecurrenceCommand::run(&mut db, rule).unwrap().0,
+    ));
+    let again = daily_rule(&mut db, &[]);
+    db.update("recurrences", again as u64, link()).unwrap();
+    assert!(undo.undo(&mut db).is_err());
+    let rules = ytasky::db::load_recurrences(&db).unwrap();
+    assert_eq!(rules.iter().map(|r| r.id).collect::<Vec<_>>(), [again]);
+}
+
 /// `update_recurrence` starts from the clock's today and fills the days up to the horizon.
 #[test]
 fn test_update_recurrence_updates_the_expanded_tasks() {

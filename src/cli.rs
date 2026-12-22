@@ -605,8 +605,8 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             print_json(&rule_json(id, &tasks));
         }
         Commands::DeleteRecurrence { id } => {
-            db::delete_recurrence(db, id)?;
-            print_json(&serde_json::json!({ "ok": true, "id": id }));
+            let tasks = db::delete_recurrence(db, id)?;
+            print_json(&rule_json(id, &tasks));
         }
         Commands::History { limit, table } => {
             let entries = db::query_history(db, table.as_deref(), limit)?;
