@@ -4,9 +4,9 @@ use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use ybasey::{Database, NewRecord};
+use ybasey::{Database, NewRecord, Op};
 
-use crate::model::Recurrence;
+use crate::model::{Recurrence, Task};
 
 // ---- horizon config -----------------------------------------------------------
 
@@ -442,158 +442,171 @@ fn dates_to_expand(rec: &Recurrence, from: NaiveDate, to: NaiveDate) -> Result<V
     generate_dates_for_recurrence(rec, from.max(start), to.min(end))
 }
 
-// ---- replace_future_tasks -----------------------------------------------------
+// ---- tasks of a changed or deleted rule ---------------------------------------
 
-pub struct ReplaceResult {
-    pub deleted: usize,
-    pub inserted: usize,
+/// What changing or deleting a rule did to its tasks from tomorrow on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FutureTasks {
+    /// Given the rule's new title, category, duration or start time
+    pub updated: usize,
+    /// Generated on days the rule did not cover before
+    pub added: usize,
+    pub removed: usize,
+    /// Days of the tasks left as they were: changed one by one, or already started
+    pub kept_dates: Vec<String>,
 }
 
-pub fn replace_future_tasks(db: &mut Database, recurrence_id: i64) -> Result<ReplaceResult> {
-    crate::db::locked(db, |db| replace_future_tasks_locked(db, recurrence_id))
-}
-
-fn replace_future_tasks_locked(db: &mut Database, recurrence_id: i64) -> Result<ReplaceResult> {
-    let today = chrono::Local::now().date_naive();
-    let today_str = today.format("%Y-%m-%d").to_string();
-    let config = read_horizon()?;
-
-    let to_delete: Vec<u64> = {
-        let table = db.table("tasks")?;
-        let rec_id_str = recurrence_id.to_string();
-        table
-            .find_by_field("recurrence_id", &rec_id_str)
-            .iter()
-            .filter(|r| {
-                let date = match r.get("date") {
-                    Some(ybasey::schema::Value::Str(s)) => s.clone(),
-                    _ => return false,
-                };
-                let actual_start = r.get("actual_start");
-                let is_backlog = match r.get("is_backlog") {
-                    Some(ybasey::schema::Value::Int(v)) => *v != 0,
-                    _ => false,
-                };
-                date > today_str
-                    && actual_start.is_none_or(|v| matches!(v, ybasey::schema::Value::Null))
-                    && !is_backlog
-            })
-            .map(|r| r.id)
-            .collect()
-    };
-
-    let rec = crate::db::load_recurrences(db)?
-        .into_iter()
-        .find(|r| r.id == recurrence_id)
-        .context("繰り返しルールが見つかりません")?;
-
-    let expand_to = match &rec.end_date {
-        Some(ed) => {
-            let ed = NaiveDate::parse_from_str(ed, "%Y-%m-%d")
-                .with_context(|| format!("end_date の形式が不正です: {ed}"))?;
-            std::cmp::min(ed, config.horizon_date)
-        }
-        None => config.horizon_date,
-    };
-    let expand_from = today + chrono::Duration::days(1);
-
-    let deleted_count = to_delete.len();
-
-    if expand_from > expand_to {
-        let delete_ops: Vec<ybasey::Op> = to_delete
-            .iter()
-            .map(|&id| ybasey::Op::Delete { id })
-            .collect();
-        if !delete_ops.is_empty() {
-            db.batch("tasks", delete_ops)?;
-        }
-        return Ok(ReplaceResult {
-            deleted: deleted_count,
-            inserted: 0,
-        });
-    }
-
-    let dates = generate_dates_for_recurrence(&rec, expand_from, expand_to)?;
-    let exceptions = build_exception_map(db)?;
-    let exc_set = exceptions.get(&recurrence_id);
-    let filtered: Vec<NaiveDate> = dates
-        .into_iter()
-        .filter(|d| {
-            let ds = d.format("%Y-%m-%d").to_string();
-            !exc_set.is_some_and(|s| s.contains(&ds))
+impl FutureTasks {
+    /// The fields the CLI and the MCP tools report.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "updated": self.updated,
+            "added": self.added,
+            "removed": self.removed,
+            "kept": self.kept_dates.len(),
+            "kept_dates": self.kept_dates,
         })
-        .collect();
+    }
+}
 
-    // Per-date max sort_order excluding the tasks being deleted, to avoid sort_order collisions
-    let to_delete_set: std::collections::HashSet<u64> = to_delete.iter().copied().collect();
-    let mut date_sort_map = {
-        let table = db.table("tasks")?;
-        let mut map: HashMap<String, i32> = HashMap::new();
-        for r in table.list() {
-            if to_delete_set.contains(&r.id) {
-                continue;
-            }
-            let date = match r.get("date") {
-                Some(ybasey::schema::Value::Str(s)) => s.clone(),
-                _ => continue,
-            };
-            if matches!(r.get("is_backlog"), Some(ybasey::schema::Value::Int(v)) if *v != 0) {
-                continue;
-            }
-            let sort = match r.get("sort_order") {
-                Some(ybasey::schema::Value::Int(v)) => *v as i32,
-                _ => 0,
-            };
-            let entry = map.entry(date).or_insert(-1);
-            if sort > *entry {
-                *entry = sort;
-            }
-        }
-        for v in map.values_mut() {
-            *v += 1;
-        }
-        map
-    };
+/// Brings the tasks after `today` in line with a rule that changed from `old` to `new`.
+///
+/// Only tasks that are not started and still have the content of `old` change. They get the
+/// new content on the days `new` falls on, and are removed from the other days. Days `new`
+/// adds are filled up to `horizon`; later ones are generated when they are first displayed.
+pub fn update_future_tasks(
+    db: &mut Database,
+    old: &Recurrence,
+    new: &Recurrence,
+    today: NaiveDate,
+    horizon: NaiveDate,
+) -> Result<FutureTasks> {
+    if same_rule(old, new) {
+        return Ok(FutureTasks::default());
+    }
+    crate::db::locked(db, |db| {
+        let (as_generated, kept) = future_tasks(db, old, today)?;
+        let mut taken: HashSet<String> = kept.iter().map(|t| t.date.clone()).collect();
+        let (stay, leave): (Vec<Task>, Vec<Task>) = as_generated
+            .into_iter()
+            .partition(|t| falls_on(new, &t.date));
+        taken.extend(stay.iter().map(|t| t.date.clone()));
 
-    let inserted_count = filtered.len();
-    let insert_records: Vec<NewRecord> = filtered
-        .iter()
-        .map(|date| {
-            let ds = date.format("%Y-%m-%d").to_string();
-            let sort = *date_sort_map.entry(ds.clone()).or_insert(0);
-            *date_sort_map.get_mut(&ds).unwrap() += 1;
-            let mut fields = vec![
-                ("date".into(), ds),
-                ("title".into(), rec.title.clone()),
-                ("category_id".into(), rec.category_id.clone()),
-                ("duration_min".into(), rec.duration_min.to_string()),
+        let content_changed = !same_content(old, new);
+        let mut ops: Vec<Op> = Vec::new();
+        if content_changed {
+            ops.extend(stay.iter().map(|t| Op::Update {
+                id: t.id as u64,
+                fields: content_fields(new),
+            }));
+        }
+
+        let excluded = build_exception_map(db)?.remove(&new.id).unwrap_or_default();
+        let added: Vec<String> = dates_to_expand(new, today + chrono::Duration::days(1), horizon)?
+            .into_iter()
+            .map(|d| d.to_string())
+            .filter(|d| !excluded.contains(d) && !taken.contains(d))
+            .collect();
+
+        let days = leave
+            .iter()
+            .map(|t| &t.date)
+            .chain(&added)
+            .cloned()
+            .collect();
+        let (renumber, mut next_sort) = crate::db::order_without(db, &days, &ids(&leave))?;
+        ops.extend(renumber);
+        ops.extend(leave.iter().map(|t| Op::Delete { id: t.id as u64 }));
+        for date in &added {
+            let sort = next_sort.entry(date.clone()).or_default();
+            let mut fields = content_fields(new);
+            fields.extend([
+                ("date".into(), date.clone()),
                 ("status".into(), "todo".into()),
                 ("sort_order".into(), sort.to_string()),
                 ("is_backlog".into(), "0".into()),
-                ("recurrence_id".into(), rec.id.to_string()),
-            ];
-            if let Some(fs) = rec.fixed_start {
-                fields.push(("fixed_start".into(), fs.to_string()));
-            }
-            NewRecord::from(fields)
+                ("recurrence_id".into(), new.id.to_string()),
+            ]);
+            *sort += 1;
+            ops.push(Op::Insert {
+                record: NewRecord::from(fields),
+            });
+        }
+        if !ops.is_empty() {
+            db.batch("tasks", ops)?;
+        }
+        Ok(FutureTasks {
+            updated: if content_changed { stay.len() } else { 0 },
+            added: added.len(),
+            removed: leave.len(),
+            kept_dates: kept.into_iter().map(|t| t.date).collect(),
         })
-        .collect();
-
-    let mut ops: Vec<ybasey::Op> = to_delete
-        .iter()
-        .map(|&id| ybasey::Op::Delete { id })
-        .collect();
-    ops.extend(
-        insert_records
-            .into_iter()
-            .map(|r| ybasey::Op::Insert { record: r }),
-    );
-    if !ops.is_empty() {
-        db.batch("tasks", ops)?;
-    }
-
-    Ok(ReplaceResult {
-        deleted: deleted_count,
-        inserted: inserted_count,
     })
+}
+
+/// The rule's scheduled tasks after `today`, by date: those that are as the rule generated
+/// them, and those that were changed one by one or are already started.
+fn future_tasks(
+    db: &Database,
+    rule: &Recurrence,
+    today: NaiveDate,
+) -> Result<(Vec<Task>, Vec<Task>)> {
+    let today = today.to_string();
+    let mut tasks: Vec<Task> = db
+        .table("tasks")?
+        .find_by_field("recurrence_id", &rule.id.to_string())
+        .into_iter()
+        .map(crate::db::record_to_task)
+        .filter(|t| !t.is_backlog && t.date > today)
+        .collect();
+    tasks.sort_by(|a, b| (&a.date, a.id).cmp(&(&b.date, b.id)));
+    Ok(tasks.into_iter().partition(|t| {
+        t.actual_start.is_none()
+            && t.actual_end.is_none()
+            && t.title == rule.title
+            && t.category_id == rule.category_id
+            && t.duration_min == rule.duration_min
+            && t.fixed_start == rule.fixed_start
+    }))
+}
+
+fn ids(tasks: &[Task]) -> HashSet<i64> {
+    tasks.iter().map(|t| t.id).collect()
+}
+
+fn same_content(a: &Recurrence, b: &Recurrence) -> bool {
+    (&a.title, &a.category_id, a.duration_min, a.fixed_start)
+        == (&b.title, &b.category_id, b.duration_min, b.fixed_start)
+}
+
+fn same_rule(a: &Recurrence, b: &Recurrence) -> bool {
+    let days = |r: &Recurrence| {
+        let pd = parse_pattern_data(r.pattern_data.as_deref()).ok()?;
+        let mut days = pd.days.unwrap_or_default();
+        days.sort();
+        Some((days, pd.interval.unwrap_or(1), pd.setpos))
+    };
+    same_content(a, b)
+        && (&a.pattern, &a.start_date, &a.end_date) == (&b.pattern, &b.start_date, &b.end_date)
+        && days(a) == days(b)
+}
+
+/// Whether the rule covers the date, whatever is excluded from it.
+fn falls_on(rule: &Recurrence, date: &str) -> bool {
+    rule.end_date.as_deref().is_none_or(|end| date <= end)
+        && NaiveDate::parse_from_str(date, "%Y-%m-%d")
+            .is_ok_and(|d| matches_recurrence_pattern(rule, d).unwrap_or(false))
+}
+
+/// The fields a generated task takes from its rule.
+fn content_fields(rule: &Recurrence) -> Vec<(String, String)> {
+    vec![
+        ("title".into(), rule.title.clone()),
+        ("category_id".into(), rule.category_id.clone()),
+        ("duration_min".into(), rule.duration_min.to_string()),
+        (
+            "fixed_start".into(),
+            rule.fixed_start.map_or("_".into(), |v| v.to_string()),
+        ),
+    ]
 }

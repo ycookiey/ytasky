@@ -110,6 +110,14 @@ fn ok_json(value: serde_json::Value) -> Result<CallToolResult, McpError> {
     )]))
 }
 
+/// Result of changing or deleting a rule, with what happened to its tasks.
+fn rule_json(id: i64, tasks: &crate::recurrence::FutureTasks) -> Result<CallToolResult, McpError> {
+    let mut result = tasks.to_json();
+    result["ok"] = json!(true);
+    result["id"] = json!(id);
+    ok_json(result)
+}
+
 fn db_err(e: anyhow::Error) -> McpError {
     McpError::internal_error(e.to_string(), None)
 }
@@ -697,61 +705,63 @@ impl YtaskyMcpServer {
     }
 
     #[tool(
-        description = "Edit an existing recurrence rule. Omitted fields keep current values. Use fixed_start=\"none\" or end_date=\"none\" to clear values."
+        description = "Edit an existing recurrence rule. Omitted fields keep current values. Use fixed_start=\"none\" or end_date=\"none\" to clear values. The change also applies to the tasks of the rule from tomorrow on that are not started: they get the new values, and are removed from days the rule no longer covers. Tasks whose title, category, duration or start time was changed one by one are kept as they are, and so is today. The result has the counts (updated, added, removed, kept) and the dates kept (kept_dates)."
     )]
     async fn edit_recurrence(
         &self,
         Parameters(params): Parameters<EditRecurrenceParams>,
     ) -> Result<CallToolResult, McpError> {
-        self.edit(|db| {
-            let current = db::load_recurrences(db)
-                .map_err(db_err)?
-                .into_iter()
-                .find(|item| item.id == params.id)
-                .ok_or_else(|| McpError::invalid_params("繰り返しルールが見つからない", None))?;
+        let tasks = self
+            .edit(|db| {
+                let current = db::load_recurrences(db)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .find(|item| item.id == params.id)
+                    .ok_or_else(|| {
+                        McpError::invalid_params("繰り返しルールが見つからない", None)
+                    })?;
 
-            let new_title = params.title.unwrap_or(current.title);
-            let new_category = match &params.category {
-                Some(s) => category(db, s)?,
-                None => current.category_id,
-            };
-            let new_duration = params.duration.unwrap_or(current.duration_min);
-            let new_fixed_start = match params.fixed_start.as_deref() {
-                Some("none") => None,
-                Some(s) => Some(parse_time(s)?),
-                None => current.fixed_start,
-            };
-            let new_pattern = params.pattern.unwrap_or(current.pattern);
-            let new_pattern_data = build_pattern_data_for_edit_mcp(
-                params.pattern_data.as_deref(),
-                params.interval.as_deref(),
-                params.setpos.as_deref(),
-                current.pattern_data.as_deref(),
-            )?;
-            let new_start_date = params.start_date.unwrap_or(current.start_date);
-            let new_end_date = match params.end_date.as_deref() {
-                Some("none") => None,
-                Some(date) => Some(date),
-                None => current.end_date.as_deref(),
-            };
+                let new_title = params.title.unwrap_or(current.title);
+                let new_category = match &params.category {
+                    Some(s) => category(db, s)?,
+                    None => current.category_id,
+                };
+                let new_duration = params.duration.unwrap_or(current.duration_min);
+                let new_fixed_start = match params.fixed_start.as_deref() {
+                    Some("none") => None,
+                    Some(s) => Some(parse_time(s)?),
+                    None => current.fixed_start,
+                };
+                let new_pattern = params.pattern.unwrap_or(current.pattern);
+                let new_pattern_data = build_pattern_data_for_edit_mcp(
+                    params.pattern_data.as_deref(),
+                    params.interval.as_deref(),
+                    params.setpos.as_deref(),
+                    current.pattern_data.as_deref(),
+                )?;
+                let new_start_date = params.start_date.unwrap_or(current.start_date);
+                let new_end_date = match params.end_date.as_deref() {
+                    Some("none") => None,
+                    Some(date) => Some(date),
+                    None => current.end_date.as_deref(),
+                };
 
-            db::update_recurrence(
-                db,
-                params.id,
-                &new_title,
-                &new_category,
-                new_duration,
-                new_fixed_start,
-                &new_pattern,
-                new_pattern_data.as_deref(),
-                &new_start_date,
-                new_end_date,
-            )
-            .map_err(db_err)?;
-            Ok(())
-        })
-        .await?;
-        ok_json(json!({ "ok": true, "id": params.id }))
+                db::update_recurrence(
+                    db,
+                    params.id,
+                    &new_title,
+                    &new_category,
+                    new_duration,
+                    new_fixed_start,
+                    &new_pattern,
+                    new_pattern_data.as_deref(),
+                    &new_start_date,
+                    new_end_date,
+                )
+                .map_err(db_err)
+            })
+            .await?;
+        rule_json(params.id, &tasks)
     }
 
     #[tool(description = "Delete a recurrence rule by ID.")]

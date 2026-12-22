@@ -358,6 +358,81 @@ mod mcp {
         assert_eq!(backlog["tasks"].as_array().unwrap().len(), 1);
     }
 
+    fn day(offset: i64) -> String {
+        (chrono::Local::now().date_naive() + chrono::Duration::days(offset)).to_string()
+    }
+
+    /// Ids and start times of the day's tasks.
+    fn starts(server: &mut Server, date: &str) -> Vec<(i64, String)> {
+        let list = server.call("list_tasks", json!({ "date": date }));
+        let tasks = list["tasks"].as_array().unwrap();
+        tasks
+            .iter()
+            .map(|t| {
+                (
+                    t["id"].as_i64().unwrap(),
+                    t["fixed_start"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn daily_rule(server: &mut Server) -> i64 {
+        let rule = json!({
+            "title": "毎日",
+            "category": "3",
+            "duration": 30,
+            "fixed_start": "13:00",
+            "pattern": "daily",
+            "start_date": day(-1),
+        });
+        server.call("add_recurrence", rule)["id"].as_i64().unwrap()
+    }
+
+    /// `edit_recurrence` changes the tasks that exist already, in the MCP server and the CLI.
+    #[test]
+    fn changed_rule_reaches_its_existing_tasks() {
+        let tmp = init();
+        let mut server = Server::start(tmp.path());
+        let mut other = Server::start(tmp.path());
+        let rule = daily_rule(&mut server);
+        let days: Vec<String> = (-1..4).map(day).collect();
+        let ids: Vec<i64> = days.iter().map(|d| starts(&mut server, d)[0].0).collect();
+        server.call("edit_task", json!({ "id": ids[3], "fixed_start": "10:00" }));
+
+        let result = other.call(
+            "edit_recurrence",
+            json!({ "id": rule, "fixed_start": "15:00" }),
+        );
+        let now = |server: &mut Server| -> Vec<String> {
+            days.iter()
+                .map(|d| starts(server, d)[0].1.clone())
+                .collect()
+        };
+        for server in [&mut server, &mut other] {
+            assert_eq!(now(server), ["13:00", "13:00", "15:00", "10:00", "15:00"]);
+        }
+        assert_eq!(
+            (&result["updated"], &result["kept"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(result["kept_dates"], json!([days[3]]));
+
+        let out = run(
+            tmp.path(),
+            &["edit-recurrence", &rule.to_string(), "-f", "16:00"],
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            now(&mut server),
+            ["13:00", "13:00", "16:00", "10:00", "16:00"]
+        );
+        assert_eq!(
+            (&result["updated"], &result["kept_dates"]),
+            (&json!(2), &json!([days[3]]))
+        );
+    }
+
     /// Three servers and a CLI add 126 tasks at the same time; all of them stay, and every
     /// server sees them all.
     #[test]

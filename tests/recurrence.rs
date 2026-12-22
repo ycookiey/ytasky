@@ -378,75 +378,415 @@ fn test_expand_to_horizon_with_exceptions() {
     assert!(result.total_inserted <= 738);
 }
 
-// ---- replace_future_tasks ------------------------------------------------------
+// ---- changing a rule -----------------------------------------------------------
 
-#[test]
-fn test_replace_future_tasks() {
-    let _cfg = setup_horizon_env();
-    let tmp = tempfile::tempdir().unwrap();
-    let mut db = setup_db(tmp.path());
+use chrono::NaiveDate;
+use ytasky::recurrence::FutureTasks;
 
-    let today = chrono::Local::now().date_naive();
-    let start_str = today.format("%Y-%m-%d").to_string();
-    let rec_id = insert_recurrence(&mut db, "daily task", "daily", None, &start_str, None);
-    ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
+fn date(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
 
-    // Change the pattern to weekly, Mondays only.
-    let rec = ytasky::db::load_recurrences(&db)
+/// Changes the rule as of `today`, with nothing expanded past `horizon`.
+fn change_rule(
+    db: &mut ybasey::Database,
+    id: i64,
+    today: &str,
+    horizon: &str,
+    fields: &[(&str, &str)],
+) -> FutureTasks {
+    let rule = |db: &ybasey::Database| ytasky::db::load_recurrence_by_id(db, id).unwrap().unwrap();
+    let old = rule(db);
+    let fields = fields
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    db.update("recurrences", id as u64, fields).unwrap();
+    let new = rule(db);
+    ytasky::recurrence::update_future_tasks(db, &old, &new, date(today), date(horizon)).unwrap()
+}
+
+/// The start times (minutes) of the day's tasks as saved, without generating any.
+fn saved(db: &ybasey::Database, day: &str) -> Vec<Option<i32>> {
+    let mut tasks: Vec<(i64, Option<i32>)> = db
+        .table("tasks")
         .unwrap()
-        .into_iter()
-        .find(|r| r.id == rec_id)
-        .unwrap();
-    ytasky::db::update_recurrence(
-        &mut db,
-        rec_id,
-        &rec.title,
-        &rec.category_id,
-        rec.duration_min,
-        rec.fixed_start,
-        "weekly",
-        Some(r#"{"days":[1]}"#),
-        &rec.start_date,
-        rec.end_date.as_deref(),
+        .list()
+        .iter()
+        .filter(|r| r.get("date") == Some(&ybasey::schema::Value::Str(day.into())))
+        .map(|r| {
+            ytasky::db::load_task_by_id(db, r.id as i64)
+                .unwrap()
+                .unwrap()
+        })
+        .map(|t| (t.id, t.fixed_start))
+        .collect();
+    tasks.sort();
+    tasks.into_iter().map(|(_, start)| start).collect()
+}
+
+/// A daily rule at 13:00 with tasks generated on each of the days.
+fn daily_rule(db: &mut ybasey::Database, days: &[&str]) -> i64 {
+    let id = ytasky::db::insert_recurrence(
+        db,
+        "毎日",
+        "4",
+        90,
+        Some(780),
+        "daily",
+        None,
+        "2026-12-01",
+        None,
     )
     .unwrap();
+    for day in days {
+        ytasky::db::load_tasks(db, day).unwrap();
+    }
+    id
+}
 
-    let result = ytasky::recurrence::replace_future_tasks(&mut db, rec_id).unwrap();
-    // Removed: the future daily tasks.
-    assert!(result.deleted > 100, "deleted: {}", result.deleted);
-    // Regenerated: once a week for 2 years, ~104 tasks.
-    assert!(result.inserted >= 100, "inserted: {}", result.inserted);
-    assert!(result.inserted <= 108);
+/// The last day of a year: today stays, tomorrow is in the next year. The past, started and
+/// completed tasks, and those changed one by one stay as well.
+#[test]
+fn test_changed_time_applies_from_tomorrow_to_unchanged_tasks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let changed = ["2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06"];
+    let mut days = vec!["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"];
+    days.extend(changed);
+    days.extend([
+        "2027-01-07",
+        "2027-01-08",
+        "2027-01-09",
+        "2027-02-28",
+        "2027-03-01",
+    ]);
+    let rule = daily_rule(&mut db, &days);
+    let mut id = |day: &str| ytasky::db::load_tasks(&mut db, day).unwrap()[0].id;
+    let ids: Vec<i64> = changed.iter().map(|day| id(day)).collect();
+    let (started, done, excluded) = (id("2027-01-07"), id("2027-01-08"), id("2027-01-09"));
+    let first = id("2027-01-01");
+    ytasky::db::update_task(&mut db, ids[0], "毎日", "4", 90, Some(600)).unwrap();
+    ytasky::db::update_task(&mut db, ids[1], "別の題", "4", 90, Some(780)).unwrap();
+    ytasky::db::update_task(&mut db, ids[2], "毎日", "3", 90, Some(780)).unwrap();
+    ytasky::db::update_task(&mut db, ids[3], "毎日", "4", 60, Some(780)).unwrap();
+    ytasky::db::update_actual(&mut db, started, Some(780), None).unwrap();
+    ytasky::db::update_actual(&mut db, done, Some(780), Some(870)).unwrap();
+    ytasky::db::delete_task(&mut db, excluded).unwrap();
+
+    let result = change_rule(
+        &mut db,
+        rule,
+        "2026-12-31",
+        "2026-12-31",
+        &[("fixed_start", "900")],
+    );
+    let kept = [
+        "2027-01-03",
+        "2027-01-04",
+        "2027-01-05",
+        "2027-01-06",
+        "2027-01-07",
+        "2027-01-08",
+    ];
+    assert_eq!(result.kept_dates, kept);
+    assert_eq!((result.updated, result.added, result.removed), (4, 0, 0));
+    let mut start = |day: &str| {
+        let tasks = ytasky::db::load_tasks(&mut db, day).unwrap();
+        tasks
+            .iter()
+            .map(|t| t.fixed_start.unwrap())
+            .collect::<Vec<_>>()
+    };
+    for day in [
+        "2026-12-30",
+        "2026-12-31",
+        "2027-01-04",
+        "2027-01-05",
+        "2027-01-06",
+    ] {
+        assert_eq!(start(day), [780], "{day}");
+    }
+    assert_eq!(start("2027-01-03"), [600]);
+    for day in [
+        "2027-01-01",
+        "2027-01-02",
+        "2027-02-28",
+        "2027-03-01",
+        "2027-03-02",
+    ] {
+        assert_eq!(start(day), [900], "{day}");
+    }
+    assert!(
+        start("2027-01-09").is_empty(),
+        "the deleted day stays empty"
+    );
+    // Changed in place, so what the task has besides stays
+    let task = ytasky::db::load_task_by_id(&db, first).unwrap().unwrap();
+    assert_eq!(
+        (task.date.as_str(), task.fixed_start),
+        ("2027-01-01", Some(900))
+    );
 }
 
 #[test]
-fn test_replace_future_tasks_preserves_completed() {
+fn test_every_field_of_a_rule_reaches_its_tasks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let rule = daily_rule(&mut db, &["2027-01-05"]);
+    let id = ytasky::db::load_tasks(&mut db, "2027-01-05").unwrap()[0].id;
+    let task = ytasky::db::load_task_by_id(&db, id).unwrap().unwrap();
+    ytasky::db::update_task_with_deadline(
+        &mut db,
+        id,
+        &task.title,
+        &task.category_id,
+        90,
+        Some(780),
+        Some("2027-01-06"),
+    )
+    .unwrap();
+    let fields = [
+        ("title", "\"新しい\u{3000}題\""),
+        ("category_id", "3"),
+        ("duration_min", "45"),
+        ("fixed_start", "_"),
+    ];
+    let result = change_rule(&mut db, rule, "2026-12-31", "2026-12-31", &fields);
+    assert_eq!(
+        result,
+        FutureTasks {
+            updated: 1,
+            ..Default::default()
+        }
+    );
+    let task = ytasky::db::load_task_by_id(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (
+            task.title.as_str(),
+            task.category_id.as_str(),
+            task.duration_min,
+            task.fixed_start
+        ),
+        ("新しい\u{3000}題", "3", 45, None)
+    );
+    assert_eq!(task.deadline.as_deref(), Some("2027-01-06"));
+
+    // A second change finds the tasks as the first one left them
+    let result = change_rule(
+        &mut db,
+        rule,
+        "2026-12-31",
+        "2026-12-31",
+        &[("fixed_start", "600")],
+    );
+    assert_eq!(result.updated, 1);
+    assert_eq!(saved(&db, "2027-01-05"), [Some(600)]);
+}
+
+/// Days the rule leaves lose their task unless it was changed; days it gains get one, unless
+/// they were deleted before.
+#[test]
+fn test_changed_days_of_a_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    // Monday 2027-01-25 to Monday 2027-02-08
+    let days: Vec<String> = (0..15)
+        .map(|i| (date("2027-01-25") + chrono::Duration::days(i)).to_string())
+        .collect();
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let rule = daily_rule(&mut db, &days);
+    let mut id = |day: &str| ytasky::db::load_tasks(&mut db, day).unwrap()[0].id;
+    let (edited, deleted) = (id("2027-01-30"), id("2027-02-01"));
+    ytasky::db::update_task(&mut db, edited, "毎日", "4", 90, Some(600)).unwrap();
+    ytasky::db::delete_task(&mut db, deleted).unwrap();
+    // A neighbour keeps its place when the task before it goes
+    ytasky::db::insert_task(&mut db, "2027-01-29", "ほか", "1", 30, None).unwrap();
+
+    // Mondays only, as of Wednesday the 27th
+    let monday = [("pattern", "weekly"), ("pattern_data", r#"{"days":[1]}"#)];
+    let result = change_rule(&mut db, rule, "2027-01-27", "2027-02-15", &monday);
+    assert_eq!(result.kept_dates, ["2027-01-30"]);
+    assert_eq!((result.updated, result.removed, result.added), (0, 9, 1));
+    let left: Vec<&str> = days
+        .iter()
+        .copied()
+        .filter(|d| !saved(&db, d).is_empty())
+        .collect();
+    let past = ["2027-01-25", "2027-01-26", "2027-01-27"];
+    assert_eq!(left[..3], past);
+    assert_eq!(left[3..], ["2027-01-29", "2027-01-30", "2027-02-08"]);
+    assert_eq!(
+        saved(&db, "2027-02-15"),
+        [Some(780)],
+        "added up to the horizon"
+    );
+    let neighbour = &ytasky::db::load_tasks(&mut db, "2027-01-29").unwrap()[0];
+    assert_eq!(
+        (neighbour.title.as_str(), neighbour.sort_order),
+        ("ほか", 0)
+    );
+    assert!(
+        ytasky::db::load_tasks(&mut db, "2027-02-01")
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every day again: the deleted day stays empty, the changed one has one task
+    let every_day = [("pattern", "daily"), ("pattern_data", "_")];
+    let result = change_rule(&mut db, rule, "2027-01-27", "2027-02-15", &every_day);
+    assert_eq!(
+        (result.removed, result.added, result.kept_dates.len()),
+        (0, 15, 1)
+    );
+    for (day, tasks) in [("2027-01-30", 1), ("2027-02-01", 0), ("2027-02-02", 1)] {
+        assert_eq!(
+            ytasky::db::load_tasks(&mut db, day).unwrap().len(),
+            tasks,
+            "{day}"
+        );
+    }
+}
+
+#[test]
+fn test_changed_period_of_a_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let days = [
+        "2027-01-30",
+        "2027-01-31",
+        "2027-02-01",
+        "2027-02-28",
+        "2027-03-01",
+    ];
+    let rule = daily_rule(&mut db, &days);
+    // The end date itself still belongs to the rule
+    let end = [("end_date", "2027-02-28")];
+    let result = change_rule(&mut db, rule, "2027-01-30", "2027-01-30", &end);
+    assert_eq!(
+        result,
+        FutureTasks {
+            removed: 1,
+            ..Default::default()
+        }
+    );
+    // Ended today: nothing is left after today
+    let end = [("end_date", "2027-01-30")];
+    let result = change_rule(&mut db, rule, "2027-01-30", "2028-01-30", &end);
+    assert_eq!(
+        result,
+        FutureTasks {
+            removed: 3,
+            ..Default::default()
+        }
+    );
+    assert_eq!(saved(&db, "2027-01-30").len(), 1);
+    // Starting later
+    let later = [("end_date", "_"), ("start_date", "2027-02-02")];
+    let result = change_rule(&mut db, rule, "2027-01-30", "2027-02-03", &later);
+    assert_eq!(
+        result,
+        FutureTasks {
+            added: 2,
+            ..Default::default()
+        }
+    );
+    assert!(
+        ytasky::db::load_tasks(&mut db, "2027-02-01")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The same rule in other words touches nothing, not even tasks outside the rule.
+#[test]
+fn test_unchanged_rule_touches_no_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let rule = daily_rule(&mut db, &["2027-01-05", "2027-01-06"]);
+    db.update(
+        "recurrences",
+        rule as u64,
+        vec![("end_date".into(), "2027-01-05".into())],
+    )
+    .unwrap();
+    let log = || std::fs::read_to_string(tmp.path().join("log.1.yb")).unwrap();
+    let tasks = |log: String| log.lines().filter(|l| l.contains(" tasks ")).count();
+    let before = tasks(log());
+    let same = [("title", "毎日"), ("pattern_data", r#"{"interval":1}"#)];
+    let result = change_rule(&mut db, rule, "2026-12-31", "2028-12-31", &same);
+    assert_eq!(result, FutureTasks::default());
+    assert_eq!(tasks(log()), before);
+}
+
+/// A task moved to another day is on its own: it keeps its time, and the rule's own task on
+/// that day changes.
+#[test]
+fn test_moved_task_does_not_follow_the_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let rule = daily_rule(&mut db, &["2027-01-05", "2027-01-06"]);
+    let moved = ytasky::db::load_tasks(&mut db, "2027-01-05").unwrap()[0].id;
+    ytasky::db::append_backlog_task(&mut db, moved, "2027-01-06").unwrap();
+    let result = change_rule(
+        &mut db,
+        rule,
+        "2026-12-31",
+        "2027-01-06",
+        &[("fixed_start", "900")],
+    );
+    assert_eq!(result.updated, 1);
+    assert_eq!(saved(&db, "2027-01-06"), [Some(780), Some(900)]);
+    assert!(saved(&db, "2027-01-05").is_empty());
+}
+
+/// `update_recurrence` starts from the clock's today and fills the days up to the horizon.
+#[test]
+fn test_update_recurrence_updates_the_expanded_tasks() {
     let _cfg = setup_horizon_env();
     let tmp = tempfile::tempdir().unwrap();
     let mut db = setup_db(tmp.path());
-
     let today = chrono::Local::now().date_naive();
-    let yesterday = today - chrono::Duration::days(1);
-    let start_str = yesterday.format("%Y-%m-%d").to_string();
-    let rec_id = insert_recurrence(&mut db, "daily task", "daily", None, &start_str, None);
+    let yesterday = (today - chrono::Duration::days(1)).to_string();
+    let rule = insert_recurrence(&mut db, "daily task", "daily", None, &yesterday, None);
     ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
+    let all = db.table("tasks").unwrap().list().len();
 
-    // Give yesterday's task an actual_start so it counts as done.
-    let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
-    let tasks = ytasky::db::load_tasks(&mut db, &yesterday_str).unwrap();
-    let completed = tasks.iter().find(|t| t.recurrence_id == Some(rec_id));
-    if let Some(t) = completed {
-        ytasky::db::update_actual(&mut db, t.id, Some(480), Some(510)).unwrap();
-    }
-
-    let result = ytasky::recurrence::replace_future_tasks(&mut db, rec_id).unwrap();
-    // Past tasks with an actual_start are kept.
-    let tasks_yesterday = ytasky::db::load_tasks(&mut db, &yesterday_str).unwrap();
-    let still_exists = tasks_yesterday
-        .iter()
-        .any(|t| t.recurrence_id == Some(rec_id) && t.actual_start.is_some());
-    assert!(still_exists, "completed task should be preserved");
-    assert!(result.inserted > 0 || result.deleted > 0);
+    let mut change = |start: Option<i32>, pattern: &str, data: Option<&str>| {
+        ytasky::db::update_recurrence(
+            &mut db,
+            rule,
+            "daily task",
+            "1",
+            30,
+            start,
+            pattern,
+            data,
+            &yesterday,
+            None,
+        )
+        .unwrap()
+    };
+    let result = change(Some(540), "daily", None);
+    assert_eq!(
+        result,
+        FutureTasks {
+            updated: all - 1,
+            ..Default::default()
+        }
+    );
+    let weekly = change(Some(540), "weekly", Some(r#"{"days":[1]}"#));
+    let mondays = all - 1 - weekly.removed;
+    assert!((103..=105).contains(&mondays), "{weekly:?}");
+    let daily = change(Some(540), "daily", None);
+    assert_eq!(
+        daily,
+        FutureTasks {
+            added: weekly.removed,
+            ..Default::default()
+        }
+    );
+    assert_eq!(saved(&db, &today.to_string()), [None], "today stays");
 }
 
 // ---- UndoManager max_size ------------------------------------------------------

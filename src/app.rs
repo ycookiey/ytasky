@@ -627,19 +627,13 @@ impl App {
                 match self.handle_recurrence_form_key(key, &mut form) {
                     FormAction::KeepOpen => self.input_mode = InputMode::RecurrenceForm(form),
                     FormAction::Cancel => self.status_message = None,
-                    FormAction::Submit => {
-                        let is_edit = form.editing_recurrence_id.is_some();
-                        if let Err(err) = self.submit_recurrence_form(&form) {
+                    FormAction::Submit => match self.submit_recurrence_form(&form) {
+                        Ok(message) => self.status_message = Some(message),
+                        Err(err) => {
                             self.status_message = Some(err.to_string());
                             self.input_mode = InputMode::RecurrenceForm(form);
-                        } else {
-                            self.status_message = Some(if is_edit {
-                                "繰り返しを更新しました".to_string()
-                            } else {
-                                "繰り返しを設定しました".to_string()
-                            });
                         }
-                    }
+                    },
                 }
             }
             #[cfg(feature = "gcal")]
@@ -1141,7 +1135,8 @@ impl App {
         }
     }
 
-    fn submit_recurrence_form(&mut self, form: &RecurrenceFormState) -> anyhow::Result<()> {
+    /// Saves the form and returns the message to show.
+    fn submit_recurrence_form(&mut self, form: &RecurrenceFormState) -> anyhow::Result<String> {
         let pattern = form.pattern.as_str();
 
         let interval_value: Option<u8> = if form.interval_input.is_empty() {
@@ -1201,11 +1196,9 @@ impl App {
 
         let end_date = self.resolve_recurrence_end_date_for_submit(form)?;
 
-        if let Some(recurrence_id) = form.editing_recurrence_id {
-            let result = crate::db::locked(&mut self.db, |db| {
-                let rec = crate::db::load_recurrences(db)?
-                    .into_iter()
-                    .find(|r| r.id == recurrence_id)
+        let done = if let Some(recurrence_id) = form.editing_recurrence_id {
+            let tasks = crate::db::locked(&mut self.db, |db| {
+                let rec = crate::db::load_recurrence_by_id(db, recurrence_id)?
                     .context("繰り返しルールが見つかりません")?;
                 crate::db::update_recurrence(
                     db,
@@ -1218,15 +1211,9 @@ impl App {
                     pattern_data.as_deref(),
                     &rec.start_date,
                     end_date.as_deref(),
-                )?;
-                crate::recurrence::replace_future_tasks(db, recurrence_id)
+                )
             })?;
-            if result.deleted > 0 || result.inserted > 0 {
-                self.status_message = Some(format!(
-                    "繰り返し更新: {}件削除, {}件生成",
-                    result.deleted, result.inserted
-                ));
-            }
+            format!("繰り返しを更新しました{}", future_tasks_text(&tasks))
         } else {
             crate::db::create_recurrence_from_task(
                 &mut self.db,
@@ -1235,7 +1222,8 @@ impl App {
                 pattern_data.as_deref(),
                 end_date.as_deref(),
             )?;
-        }
+            "繰り返しを設定しました".to_string()
+        };
         self.refresh_tasks()?;
         self.refresh_recurrences()?;
 
@@ -1248,7 +1236,7 @@ impl App {
             self.preferred_row = idx;
         }
 
-        Ok(())
+        Ok(done)
     }
 
     fn submit_task_form(&mut self, form: &TaskFormState) -> anyhow::Result<()> {
@@ -2536,6 +2524,36 @@ impl Command for DeleteBacklogCommand {
     }
 }
 
+/// What happened to the tasks of a changed or deleted rule, for the status line.
+fn future_tasks_text(tasks: &crate::recurrence::FutureTasks) -> String {
+    let counts: Vec<String> = [
+        ("変更", tasks.updated),
+        ("追加", tasks.added),
+        ("削除", tasks.removed),
+    ]
+    .iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(name, n)| format!("{name}{n}件"))
+    .collect();
+    let mut text = String::new();
+    if !counts.is_empty() {
+        text += &format!("(明日以降のタスク: {})", counts.join("・"));
+    }
+    let kept = &tasks.kept_dates;
+    if !kept.is_empty() {
+        const SHOWN: usize = 5;
+        text += &format!(
+            "。個別に変更したタスクと開始済みのタスク{}件はそのまま: {}",
+            kept.len(),
+            kept[..kept.len().min(SHOWN)].join(", ")
+        );
+        if kept.len() > SHOWN {
+            text += &format!(" ほか{}件", kept.len() - SHOWN);
+        }
+    }
+    text
+}
+
 /// Reads MMDD or MMDDhh as the next such date, today included: in December, 0110 is in
 /// the next year.
 pub(crate) fn parse_absolute_deadline(raw: &str, today: NaiveDate) -> anyhow::Result<String> {
@@ -3197,6 +3215,45 @@ mod tests {
                 .list()
                 .is_empty()
         );
+    }
+
+    /// R on a task of a rule, then a change of its days.
+    #[test]
+    fn changed_rule_keeps_the_days_changed_one_by_one() {
+        let (_tmp, mut app, _other) = app_with_other_handle();
+        let today = app.cursor_date().to_string();
+        let db = &mut app.db;
+        crate::db::insert_recurrence(db, "毎日", "3", 30, Some(780), "daily", None, &today, None)
+            .unwrap();
+        app.refresh_tasks().unwrap();
+        app.set_view_days(9).unwrap();
+        let first = app.day_tasks[app.col_cursor + 1].1[0].id;
+        let edited = app.day_tasks[app.col_cursor + 2].1[0].id;
+        crate::db::update_task(&mut app.db, edited, "毎日", "3", 30, Some(600)).unwrap();
+
+        app.open_recurrence_form();
+        let InputMode::RecurrenceForm(form) = &mut app.input_mode else {
+            panic!("no form");
+        };
+        form.interval_input = "2".into();
+        form.field = RecurrenceFormField::EndDate;
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        let starts: Vec<Vec<Option<i32>>> = app.day_tasks[app.col_cursor..]
+            .iter()
+            .map(|(_, tasks)| tasks.iter().map(|t| t.fixed_start).collect())
+            .collect();
+        assert_eq!(
+            starts[..4],
+            [vec![Some(780)], vec![], vec![Some(600)], vec![]]
+        );
+        assert!(
+            crate::db::load_task_by_id(&app.db, first)
+                .unwrap()
+                .is_none()
+        );
+        let message = app.status_message.unwrap();
+        assert!(message.contains("削除") && message.contains(&app.day_tasks[app.col_cursor + 2].0));
     }
 
     #[test]

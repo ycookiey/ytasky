@@ -339,6 +339,14 @@ fn build_pattern_data_for_edit(
     Ok(Some(serde_json::to_string(&pd)?))
 }
 
+/// Result of changing or deleting a rule, with what happened to its tasks.
+fn rule_json(id: i64, tasks: &crate::recurrence::FutureTasks) -> serde_json::Value {
+    let mut result = tasks.to_json();
+    result["ok"] = serde_json::json!(true);
+    result["id"] = serde_json::json!(id);
+    result
+}
+
 pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
     match cmd {
         Commands::List { date } => {
@@ -549,7 +557,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             start_date,
             end_date,
         } => {
-            db::locked(db, |db| {
+            let tasks = db::locked(db, |db| {
                 let recurrences = db::load_recurrences(db)?;
                 let current = recurrences
                     .into_iter()
@@ -592,10 +600,9 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
                     new_pattern_data.as_deref(),
                     &new_start_date,
                     new_end_date,
-                )?;
-                Ok(())
+                )
             })?;
-            print_json(&serde_json::json!({ "ok": true, "id": id }));
+            print_json(&rule_json(id, &tasks));
         }
         Commands::DeleteRecurrence { id } => {
             db::delete_recurrence(db, id)?;

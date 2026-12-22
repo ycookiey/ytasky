@@ -2,8 +2,11 @@
 
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ybasey::{Database, NewRecord, Op};
+
+use crate::recurrence::FutureTasks;
 
 /// Date stored for backlog tasks. A `date` field rejects a non-date marker such as "__backlog__".
 const BACKLOG_DATE: &str = "9999-12-31";
@@ -410,32 +413,42 @@ fn next_sort_order_for_backlog(db: &Database) -> Result<i32> {
 
 fn normalize_sort_order(db: &mut Database, date: &str) -> Result<()> {
     locked(db, |db| {
-        let table = db.table("tasks")?;
-        let mut pairs: Vec<(u64, i32)> = table
-            .list()
-            .iter()
-            .map(|r| record_to_task(r))
-            .filter(|t| t.date == date && !t.is_backlog)
-            .map(|t| (t.id as u64, t.sort_order))
-            .collect();
-        pairs.sort_by_key(|&(id, sort)| (sort, id));
-        if pairs.is_empty() {
-            return Ok(());
-        }
-        let ops: Vec<Op> = pairs
-            .iter()
-            .enumerate()
-            .filter(|(idx, (_, sort))| *sort != *idx as i32)
-            .map(|(idx, &(id, _))| Op::Update {
-                id,
-                fields: vec![("sort_order".into(), idx.to_string())],
-            })
-            .collect();
+        let (ops, _) = order_without(db, &HashSet::from([date.to_string()]), &HashSet::new())?;
         if !ops.is_empty() {
             db.batch("tasks", ops)?;
         }
         Ok(())
     })
+}
+
+/// The updates that number the tasks of each date from 0 without gaps, leaving out the
+/// tasks in `removed`, and the next free number of each date.
+pub(crate) fn order_without(
+    db: &Database,
+    dates: &HashSet<String>,
+    removed: &HashSet<i64>,
+) -> Result<(Vec<Op>, HashMap<String, i32>)> {
+    let mut tasks: Vec<crate::model::Task> = db
+        .table("tasks")?
+        .list()
+        .into_iter()
+        .map(record_to_task)
+        .filter(|t| !t.is_backlog && dates.contains(&t.date) && !removed.contains(&t.id))
+        .collect();
+    tasks.sort_by_key(|t| (t.sort_order, t.id));
+    let mut next: HashMap<String, i32> = HashMap::new();
+    let mut ops = Vec::new();
+    for task in tasks {
+        let sort = next.entry(task.date).or_default();
+        if task.sort_order != *sort {
+            ops.push(Op::Update {
+                id: task.id as u64,
+                fields: vec![("sort_order".into(), sort.to_string())],
+            });
+        }
+        *sort += 1;
+    }
+    Ok((ops, next))
 }
 
 fn normalize_backlog_sort_order(db: &mut Database) -> Result<()> {
@@ -602,6 +615,14 @@ pub fn load_recurrences(db: &Database) -> Result<Vec<crate::model::Recurrence>> 
         .collect();
     recs.sort_by_key(|r| r.id);
     Ok(recs)
+}
+
+pub fn load_recurrence_by_id(db: &Database, id: i64) -> Result<Option<crate::model::Recurrence>> {
+    Ok(db
+        .table("recurrences")?
+        .get(id as u64)
+        .ok()
+        .map(record_to_recurrence))
 }
 
 pub fn load_task_by_id(db: &Database, id: i64) -> Result<Option<crate::model::Task>> {
@@ -1286,6 +1307,8 @@ pub fn insert_recurrence(
     Ok(id as i64)
 }
 
+/// Changes a rule and, with it, the tasks from tomorrow on that still are as the rule
+/// generated them.
 #[allow(clippy::too_many_arguments)]
 pub fn update_recurrence(
     db: &mut Database,
@@ -1298,7 +1321,7 @@ pub fn update_recurrence(
     pattern_data: Option<&str>,
     start_date: &str,
     end_date: Option<&str>,
-) -> Result<()> {
+) -> Result<FutureTasks> {
     crate::recurrence::check_rule(pattern, pattern_data, start_date, end_date)?;
     let mut fields = vec![
         ("title".into(), title.into()),
@@ -1319,8 +1342,23 @@ pub fn update_recurrence(
         Some(ed) => fields.push(("end_date".into(), ed.into())),
         None => fields.push(("end_date".into(), "_".into())),
     }
-    db.update("recurrences", id as u64, fields)?;
-    Ok(())
+    locked(db, |db| {
+        let old = load_recurrence_by_id(db, id)?.context("繰り返しルールが見つからない")?;
+        let horizon = crate::recurrence::read_horizon()?.horizon_date;
+        db.update("recurrences", id as u64, fields)?;
+        follow_rule_change(db, &old, horizon)
+    })
+}
+
+/// Applies a change of the rule `old`, which is saved already, to its future tasks.
+pub(crate) fn follow_rule_change(
+    db: &mut Database,
+    old: &crate::model::Recurrence,
+    horizon: NaiveDate,
+) -> Result<FutureTasks> {
+    let new = load_recurrence_by_id(db, old.id)?.context("繰り返しルールが見つからない")?;
+    let today = chrono::Local::now().date_naive();
+    crate::recurrence::update_future_tasks(db, old, &new, today, horizon)
 }
 
 /// Deletes a recurrence. The schema cascades: its exceptions are deleted and
