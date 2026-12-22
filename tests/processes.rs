@@ -250,6 +250,32 @@ mod mcp {
         assert_eq!(titles(tmp.path(), "2027-01-06"), ["週次"]);
     }
 
+    #[test]
+    fn one_day_of_a_recurrence_stays_removed() {
+        let tmp = init();
+        let mut server = Server::start(tmp.path());
+        let mut other = Server::start(tmp.path());
+        let rule = json!({
+            "title": "毎日",
+            "category": "3",
+            "duration": 30,
+            "pattern": "daily",
+            "start_date": "2027-03-01",
+        });
+        server.call("add_recurrence", rule);
+        for (day, tool) in [("2027-03-01", "delete_task"), ("2027-03-02", "to_backlog")] {
+            let list = server.call("list_tasks", json!({ "date": day }));
+            server.call(tool, json!({ "id": list["tasks"][0]["id"] }));
+            for server in [&mut server, &mut other] {
+                let list = server.call("list_tasks", json!({ "date": day }));
+                assert_eq!(list["tasks"], json!([]), "{tool}");
+            }
+        }
+        assert_eq!(titles(tmp.path(), "2027-03-03"), ["毎日"]);
+        let backlog = other.call("list_backlog", json!({}));
+        assert_eq!(backlog["tasks"].as_array().unwrap().len(), 1);
+    }
+
     /// Three servers and a CLI add 126 tasks at the same time; all of them stay, and every
     /// server sees them all.
     #[test]

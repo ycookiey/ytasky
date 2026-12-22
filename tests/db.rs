@@ -824,3 +824,90 @@ fn test_actual_time_past_midnight_is_counted() {
     ytasky::db::update_actual(&mut db, id, Some(600), Some(600)).unwrap();
     assert_eq!(actual(&db), 0);
 }
+
+// ---- one day of a recurrence -------------------------------------------------
+
+/// A daily rule and the id of its task on the day.
+fn setup_daily(db: &mut ybasey::Database, day: &str) -> (i64, i64) {
+    let rule = ytasky::db::insert_recurrence(
+        db, "毎日", "1", 30, None, "daily", None, "2027-01-01", None,
+    )
+    .unwrap();
+    (rule, ytasky::db::load_tasks(db, day).unwrap()[0].id)
+}
+
+fn count(db: &mut ybasey::Database, day: &str) -> usize {
+    ytasky::db::load_tasks(db, day).unwrap().len()
+}
+
+fn exceptions(db: &ybasey::Database) -> usize {
+    db.table("recurrence_exceptions").unwrap().list().len()
+}
+
+#[test]
+fn test_deleted_day_of_a_recurrence_stays_deleted() {
+    use ytasky::history::{DeleteTaskCommand, UndoManager};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let day = "2027-01-05";
+    let (_, id) = setup_daily(&mut db, day);
+
+    ytasky::db::delete_task(&mut db, id).unwrap();
+    assert_eq!(count(&mut db, day), 0);
+    assert_eq!(count(&mut db, "2027-01-06"), 1);
+
+    // Undo brings the day back in full, redo removes it again
+    let id = ytasky::db::load_tasks(&mut db, "2027-01-06").unwrap()[0].id;
+    let mut undo = UndoManager::new();
+    undo.execute_command(&mut db, Box::new(DeleteTaskCommand::new(id))).unwrap();
+    assert_eq!(count(&mut db, "2027-01-06"), 0);
+    undo.undo(&mut db).unwrap();
+    assert_eq!(count(&mut db, "2027-01-06"), 1);
+    assert_eq!(exceptions(&db), 1, "only the first day is excluded");
+    undo.redo(&mut db).unwrap();
+    assert_eq!(count(&mut db, "2027-01-06"), 0);
+}
+
+#[test]
+fn test_day_of_a_recurrence_moved_to_the_backlog_is_not_doubled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let day = "2027-01-05";
+    let (_, id) = setup_daily(&mut db, day);
+
+    ytasky::db::set_backlog_flag(&mut db, id, true).unwrap();
+    assert_eq!(count(&mut db, day), 0);
+    assert_eq!(ytasky::db::load_backlog_tasks(&db).unwrap().len(), 1);
+
+    // Undo
+    ytasky::db::restore_task_to_schedule(&mut db, id, day, 0).unwrap();
+    assert_eq!((count(&mut db, day), exceptions(&db)), (1, 0));
+
+    // To the backlog, back into the same day, then deleted there
+    ytasky::db::set_backlog_flag(&mut db, id, true).unwrap();
+    ytasky::db::append_backlog_task(&mut db, id, day).unwrap();
+    assert_eq!(count(&mut db, day), 1);
+    ytasky::db::delete_task(&mut db, id).unwrap();
+    assert_eq!((count(&mut db, day), exceptions(&db)), (0, 1));
+}
+
+/// Removing one of two tasks of the same rule from a day leaves the other to the rule.
+#[test]
+fn test_day_with_another_task_of_the_rule_is_not_excluded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let (_, moved) = setup_daily(&mut db, "2027-01-05");
+    assert_eq!(count(&mut db, "2027-01-06"), 1);
+    ytasky::db::set_backlog_flag(&mut db, moved, true).unwrap();
+    ytasky::db::append_backlog_task(&mut db, moved, "2027-01-06").unwrap();
+    assert_eq!((count(&mut db, "2027-01-06"), exceptions(&db)), (2, 1));
+
+    ytasky::db::delete_task(&mut db, moved).unwrap();
+    assert_eq!((count(&mut db, "2027-01-06"), exceptions(&db)), (1, 1));
+
+    // Deleting from the backlog excludes no date
+    let other = ytasky::db::load_tasks(&mut db, "2027-01-07").unwrap()[0].id;
+    ytasky::db::set_backlog_flag(&mut db, other, true).unwrap();
+    ytasky::db::delete_task(&mut db, other).unwrap();
+    assert_eq!(exceptions(&db), 2);
+}

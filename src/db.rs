@@ -777,19 +777,48 @@ pub fn update_task_fields_only(
     Ok(())
 }
 
+/// Deletes a task. The day of a recurring task is excluded from its rule, so the task is
+/// not generated again.
 pub fn delete_task(db: &mut Database, id: i64) -> Result<()> {
     locked(db, |db| {
-        let pos = load_task_position(db, id)?;
+        let task = load_task_by_id(db, id)?;
+        if let Some(task) = &task {
+            exclude_from_recurrence(db, task)?;
+        }
         db.delete("tasks", id as u64)?;
-        if let Some((date, _, is_backlog)) = pos {
-            if is_backlog {
+        if let Some(task) = task {
+            if task.is_backlog {
                 normalize_backlog_sort_order(db)?;
             } else {
-                normalize_sort_order(db, &date)?;
+                normalize_sort_order(db, &task.date)?;
             }
         }
         Ok(())
     })
+}
+
+/// Keeps the rule of a task that is about to leave its day from filling the day again.
+/// Does nothing while another task of the same rule stays on the day.
+fn exclude_from_recurrence(db: &mut Database, task: &crate::model::Task) -> Result<()> {
+    let Some(recurrence_id) = task.recurrence_id else {
+        return Ok(());
+    };
+    if task.is_backlog {
+        return Ok(());
+    }
+    let another_stays = db
+        .table("tasks")?
+        .find_by_field("recurrence_id", &recurrence_id.to_string())
+        .iter()
+        .any(|r| {
+            r.id != task.id as u64
+                && get_str(r, "date") == task.date
+                && get_int(r, "is_backlog") == 0
+        });
+    if another_stays {
+        return Ok(());
+    }
+    add_recurrence_exception(db, recurrence_id, &task.date)
 }
 
 pub fn update_actual(
@@ -942,14 +971,16 @@ pub fn list_backlog_github_external_ids(db: &Database) -> Result<Vec<(i64, Strin
     Ok(out)
 }
 
-/// Moves a task to or from the backlog.
+/// Moves a task to or from the backlog. The day a recurring task leaves is excluded from its
+/// rule, so the task is not generated there again.
 pub fn set_backlog_flag(db: &mut Database, task_id: i64, is_backlog: bool) -> Result<()> {
     locked(db, |db| {
         if is_backlog {
-            let current_date = match load_task_position(db, task_id)? {
-                Some((date, _, _)) => date,
-                None => return Ok(()),
+            let Some(task) = load_task_by_id(db, task_id)? else {
+                return Ok(());
             };
+            exclude_from_recurrence(db, &task)?;
+            let current_date = task.date;
             let sort_order = next_sort_order_for_backlog(db)?;
             db.update(
                 "tasks",
@@ -1095,7 +1126,7 @@ pub fn swap_sort_order(db: &mut Database, id1: i64, id2: i64) -> Result<()> {
     })
 }
 
-/// Moves a task back into the schedule (for undo).
+/// Moves a task back into the schedule (for undo of set_backlog_flag).
 pub fn restore_task_to_schedule(
     db: &mut Database,
     task_id: i64,
@@ -1133,6 +1164,9 @@ pub fn restore_task_to_schedule(
                 ("sort_order".into(), sort_order.to_string()),
             ],
         )?;
+        if let Some(rule) = load_task_by_id(db, task_id)?.and_then(|t| t.recurrence_id) {
+            remove_recurrence_exception(db, rule, date)?;
+        }
         normalize_sort_order(db, date)?;
         normalize_backlog_sort_order(db)?;
         Ok(())
@@ -1311,6 +1345,27 @@ pub fn add_recurrence_exception(
             ("exception_date".into(), date.into()),
         ];
         db.insert("recurrence_exceptions", NewRecord::from(fields))?;
+        Ok(())
+    })
+}
+
+/// Gives a day back to its rule (for undo).
+pub fn remove_recurrence_exception(
+    db: &mut Database,
+    recurrence_id: i64,
+    date: &str,
+) -> Result<()> {
+    locked(db, |db| {
+        let ids: Vec<u64> = db
+            .table("recurrence_exceptions")?
+            .find_by_field("recurrence_id", &recurrence_id.to_string())
+            .iter()
+            .filter(|r| get_str(r, "exception_date") == date)
+            .map(|r| r.id)
+            .collect();
+        for id in ids {
+            db.delete("recurrence_exceptions", id)?;
+        }
         Ok(())
     })
 }

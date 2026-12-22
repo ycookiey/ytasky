@@ -467,6 +467,9 @@ fn restore_task(db: &mut Database, task: &Task) -> Result<()> {
     if task.is_backlog {
         crate::db::normalize_backlog_sort_order_pub(db)?;
     } else {
+        if let Some(rule) = task.recurrence_id {
+            crate::db::remove_recurrence_exception(db, rule, &task.date)?;
+        }
         crate::db::normalize_sort_order_pub(db, &task.date)?;
     }
     Ok(())
