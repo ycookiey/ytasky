@@ -638,7 +638,7 @@ impl YtaskyMcpServer {
     }
 
     #[tool(
-        description = "Move a backlog task into a day's schedule. Optionally specify position (0-based). Defaults to appending at end."
+        description = "Move a backlog task into a day's schedule, or a scheduled task to another day. Optionally specify position (0-based). Defaults to appending at end. A task of a recurrence rule becomes a separate task when moved: the rule does not generate it again on the day it left, and later changes to the rule do not affect it."
     )]
     async fn schedule_backlog(
         &self,

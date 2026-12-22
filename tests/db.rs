@@ -268,7 +268,7 @@ fn test_restore_task_to_backlog() {
 
     ytasky::db::set_backlog_flag(&mut db, sched_id, true).unwrap();
 
-    ytasky::db::restore_task_to_backlog(&mut db, bl_id, 0).unwrap();
+    ytasky::db::restore_task_to_backlog(&mut db, bl_id, 0, None).unwrap();
 
     let bl = ytasky::db::load_backlog_tasks(&db).unwrap();
     assert_eq!(bl.len(), 2);
@@ -991,4 +991,56 @@ fn test_day_with_another_task_of_the_rule_is_not_excluded() {
     ytasky::db::set_backlog_flag(&mut db, other, true).unwrap();
     ytasky::db::delete_task(&mut db, other).unwrap();
     assert_eq!(exceptions(&db), 2);
+}
+
+/// A task of a rule moved straight to another day does not come back on the day it left,
+/// and the other day keeps its own task of the rule, displayed before the move or not.
+#[test]
+fn test_day_of_a_recurrence_moved_to_another_day_is_not_doubled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    // The end of a month and of a year, to a day displayed before
+    let (_, moved) = setup_daily(&mut db, "2027-12-31");
+    assert_eq!(count(&mut db, "2028-01-01"), 1);
+    ytasky::db::append_backlog_task(&mut db, moved, "2028-01-01").unwrap();
+    assert_eq!(count(&mut db, "2027-12-31"), 0);
+    assert_eq!(count(&mut db, "2028-01-01"), 2);
+
+    // To a day not displayed yet, at a position
+    let moved = ytasky::db::load_tasks(&mut db, "2027-02-28").unwrap()[0].id;
+    ytasky::db::insert_backlog_task_at(&mut db, moved, "2027-03-01", 0).unwrap();
+    assert_eq!(count(&mut db, "2027-02-28"), 0);
+    assert_eq!(count(&mut db, "2027-03-01"), 2);
+
+    // Within the same day nothing is excluded, and the task still belongs to the rule
+    let excluded = exceptions(&db);
+    let same = ytasky::db::load_tasks(&mut db, "2027-04-01").unwrap()[0].id;
+    ytasky::db::append_backlog_task(&mut db, same, "2027-04-01").unwrap();
+    assert_eq!(
+        (count(&mut db, "2027-04-01"), exceptions(&db)),
+        (1, excluded)
+    );
+    let task = ytasky::db::load_task_by_id(&db, same).unwrap().unwrap();
+    assert!(task.recurrence_id.is_some());
+}
+
+/// The tasks a moved one leaves behind close up, so that the next one goes to the end.
+#[test]
+fn test_moving_a_task_leaves_no_gap_in_the_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let day = "2027-01-05";
+    let ids: Vec<i64> = ["a", "b", "c"]
+        .iter()
+        .map(|t| ytasky::db::insert_task(&mut db, day, t, "1", 30, None).unwrap())
+        .collect();
+    let last = ytasky::db::insert_backlog_task(&mut db, "d", "1", 30, None).unwrap();
+    ytasky::db::append_backlog_task(&mut db, ids[0], "2027-01-06").unwrap();
+    ytasky::db::append_backlog_task(&mut db, last, day).unwrap();
+    let titles: Vec<String> = ytasky::db::load_tasks(&mut db, day)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, ["b", "c", "d"]);
 }

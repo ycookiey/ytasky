@@ -1022,7 +1022,11 @@ pub fn set_backlog_flag(db: &mut Database, task_id: i64, is_backlog: bool) -> Re
     })
 }
 
-/// Inserts a backlog task into a date at the given position.
+/// Puts a task into a date at the given position, from the backlog or from another day.
+///
+/// The day a recurring task leaves is excluded from its rule, so the task is not generated
+/// there again. On its new day it is a task of its own: the rule still generates its own task
+/// there, and later changes to the rule leave the moved one alone.
 pub fn insert_backlog_task_at(
     db: &mut Database,
     task_id: i64,
@@ -1030,6 +1034,12 @@ pub fn insert_backlog_task_at(
     index: usize,
 ) -> Result<()> {
     locked(db, |db| {
+        let task = load_task_by_id(db, task_id)?.context("タスクが見つからない")?;
+        let left_day = (!task.is_backlog && task.date != date).then_some(&task.date);
+        if left_day.is_some() {
+            exclude_from_recurrence(db, &task)?;
+        }
+
         // Number of scheduled (non-backlog) tasks on the date
         let count = {
             let table = db.table("tasks")?;
@@ -1071,18 +1081,21 @@ pub fn insert_backlog_task_at(
             }
         }
 
-        db.update(
-            "tasks",
-            task_id as u64,
-            vec![
-                ("is_backlog".into(), "0".into()),
-                ("date".into(), date.into()),
-                ("sort_order".into(), target.to_string()),
-                ("actual_start".into(), "_".into()),
-                ("actual_end".into(), "_".into()),
-            ],
-        )?;
+        let mut fields = vec![
+            ("is_backlog".into(), "0".into()),
+            ("date".into(), date.into()),
+            ("sort_order".into(), target.to_string()),
+            ("actual_start".into(), "_".into()),
+            ("actual_end".into(), "_".into()),
+        ];
+        if task.is_backlog || left_day.is_some() {
+            fields.push(("recurrence_id".into(), "_".into()));
+        }
+        db.update("tasks", task_id as u64, fields)?;
 
+        if let Some(day) = left_day {
+            normalize_sort_order(db, day)?;
+        }
         normalize_backlog_sort_order(db)?;
         normalize_sort_order(db, date)?;
         Ok(())
@@ -1186,9 +1199,17 @@ pub fn restore_task_to_schedule(
     })
 }
 
-/// Moves a task back into the backlog (for undo).
-pub fn restore_task_to_backlog(db: &mut Database, task_id: i64, sort_order: i32) -> Result<()> {
+/// Moves a task back into the backlog, linked again to the rule it came from (for undo).
+pub fn restore_task_to_backlog(
+    db: &mut Database,
+    task_id: i64,
+    sort_order: i32,
+    recurrence_id: Option<i64>,
+) -> Result<()> {
     locked(db, |db| {
+        // The rule may have been deleted since
+        let rules = db.table("recurrences")?;
+        let recurrence_id = recurrence_id.filter(|&id| rules.get(id as u64).is_ok());
         // Shift the backlog's sort_order at and after its position
         let to_shift: Vec<(u64, i32)> = {
             let table = db.table("tasks")?;
@@ -1219,6 +1240,10 @@ pub fn restore_task_to_backlog(db: &mut Database, task_id: i64, sort_order: i32)
                 ("sort_order".into(), sort_order.to_string()),
                 ("actual_start".into(), "_".into()),
                 ("actual_end".into(), "_".into()),
+                (
+                    "recurrence_id".into(),
+                    recurrence_id.map_or("_".into(), |id| id.to_string()),
+                ),
             ],
         )?;
         normalize_backlog_sort_order(db)?;

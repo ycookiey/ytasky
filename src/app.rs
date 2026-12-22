@@ -2291,6 +2291,7 @@ struct InsertFromBacklogCommand {
     target_date: String,
     target_index: Option<usize>,
     source_backlog_sort: Option<i32>,
+    source_recurrence: Option<i64>,
     inserted_sort: Option<i32>,
 }
 
@@ -2301,6 +2302,7 @@ impl InsertFromBacklogCommand {
             target_date,
             target_index,
             source_backlog_sort: None,
+            source_recurrence: None,
             inserted_sort: None,
         }
     }
@@ -2309,15 +2311,14 @@ impl InsertFromBacklogCommand {
 impl Command for InsertFromBacklogCommand {
     fn execute(&mut self, db: &mut Database) -> anyhow::Result<()> {
         if self.source_backlog_sort.is_none() {
-            let Some((_, sort_order, is_backlog)) =
-                crate::db::load_task_position(db, self.task_id)?
-            else {
+            let Some(task) = crate::db::load_task_by_id(db, self.task_id)? else {
                 return Ok(());
             };
-            if !is_backlog {
+            if !task.is_backlog {
                 return Ok(());
             }
-            self.source_backlog_sort = Some(sort_order);
+            self.source_backlog_sort = Some(task.sort_order);
+            self.source_recurrence = task.recurrence_id;
         }
 
         if let Some(index) = self.target_index {
@@ -2336,7 +2337,7 @@ impl Command for InsertFromBacklogCommand {
         let sort = self
             .source_backlog_sort
             .context("元のバックログ順序がありません")?;
-        crate::db::restore_task_to_backlog(db, self.task_id, sort)?;
+        crate::db::restore_task_to_backlog(db, self.task_id, sort, self.source_recurrence)?;
         Ok(())
     }
 
@@ -3141,6 +3142,61 @@ mod tests {
         assert!(matches!(app.input_mode, InputMode::Normal));
         assert!(app.cursor_tasks().is_empty());
         assert!(app.status_message.unwrap().contains("削除"));
+    }
+
+    /// B, then p on the next day, then undo twice.
+    #[test]
+    fn moving_a_day_of_a_recurrence_can_be_undone() {
+        let (_tmp, mut app, _other) = app_with_other_handle();
+        let day = app.cursor_date().to_string();
+        let rule = crate::db::insert_recurrence(
+            &mut app.db,
+            "毎日",
+            "3",
+            30,
+            None,
+            "daily",
+            None,
+            &day,
+            None,
+        )
+        .unwrap();
+        app.refresh_tasks().unwrap();
+        let id = app.cursor_tasks()[0].id;
+        let next = app.day_tasks[app.col_cursor + 1].0.clone();
+        app.run_command(Box::new(MoveToBacklogCommand::new(id)))
+            .unwrap();
+        app.run_command(Box::new(InsertFromBacklogCommand::new(
+            id,
+            next.clone(),
+            None,
+        )))
+        .unwrap();
+        let counts = |app: &App| -> Vec<usize> {
+            app.day_tasks[app.col_cursor..]
+                .iter()
+                .map(|(_, tasks)| tasks.len())
+                .collect()
+        };
+        assert_eq!(counts(&app), [0, 2]);
+        let task = crate::db::load_task_by_id(&app.db, id).unwrap().unwrap();
+        assert_eq!(
+            task.recurrence_id, None,
+            "a moved task no longer follows the rule"
+        );
+
+        app.undo().unwrap();
+        app.undo().unwrap();
+        assert_eq!(counts(&app), [1, 1]);
+        let task = crate::db::load_task_by_id(&app.db, id).unwrap().unwrap();
+        assert_eq!((task.date, task.recurrence_id), (day, Some(rule)));
+        assert!(
+            app.db
+                .table("recurrence_exceptions")
+                .unwrap()
+                .list()
+                .is_empty()
+        );
     }
 
     #[test]
