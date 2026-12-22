@@ -12,15 +12,17 @@ fn setup_db(data_dir: &Path) -> ybasey::Database {
 }
 
 /// Points `YTASKY_CONFIG_DIR` at a temp dir so the horizon file stays out of the
-/// user's config. Keep the returned dir alive for the whole test.
-/// The variable is process-wide, so parallel tests can overwrite each other's value.
-fn setup_horizon_env() -> tempfile::TempDir {
+/// user's config. The variable is process-wide, so tests that use it run one at a time.
+/// Keep the returned value alive for the whole test.
+fn setup_horizon_env() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
-    // SAFETY: test-only. Racy under parallel tests; run with one thread to avoid it.
+    // SAFETY: test-only, and the guard keeps other tests from reading or setting it.
     unsafe {
         std::env::set_var("YTASKY_CONFIG_DIR", tmp.path().to_str().unwrap());
     }
-    tmp
+    (guard, tmp)
 }
 
 fn insert_recurrence(
