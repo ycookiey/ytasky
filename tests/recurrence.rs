@@ -804,6 +804,40 @@ fn test_undo_of_a_deleted_rule_that_was_imported_again() {
     assert_eq!(rules.iter().map(|r| r.id).collect::<Vec<_>>(), [again]);
 }
 
+/// A task that stayed and was given a new rule in the meantime keeps it when the deletion of
+/// the old rule is undone.
+#[test]
+fn test_undo_of_a_deleted_rule_leaves_a_new_link_alone() {
+    use ytasky::history::{DeleteRecurrenceCommand, UndoManager};
+    let _cfg = setup_horizon_env();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = setup_db(tmp.path());
+    let today = chrono::Local::now().date_naive();
+    let days = [today - chrono::Duration::days(1), today].map(|d| d.to_string());
+    let old = daily_rule(&mut db, &[&days[0], &days[1]]);
+    let ids: Vec<i64> = days
+        .iter()
+        .map(|d| ytasky::db::load_tasks(&mut db, d).unwrap()[0].id)
+        .collect();
+    let mut undo = UndoManager::new();
+    undo.record(Box::new(
+        DeleteRecurrenceCommand::run(&mut db, old).unwrap().0,
+    ));
+    let new =
+        ytasky::db::create_recurrence_from_task(&mut db, ids[1], "daily", None, None).unwrap();
+    undo.undo(&mut db).unwrap();
+    let links: Vec<Option<i64>> = ids
+        .iter()
+        .map(|&id| {
+            ytasky::db::load_task_by_id(&db, id)
+                .unwrap()
+                .unwrap()
+                .recurrence_id
+        })
+        .collect();
+    assert_eq!(links, [Some(old), Some(new)]);
+}
+
 /// `update_recurrence` starts from the clock's today and fills the days up to the horizon.
 #[test]
 fn test_update_recurrence_updates_the_expanded_tasks() {

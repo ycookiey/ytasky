@@ -392,13 +392,17 @@ impl Command for DeleteRecurrenceCommand {
             db.batch("recurrence_exceptions", records(&self.exceptions))?;
         }
 
-        // Tasks deleted since then stay deleted
+        // Tasks deleted since then stay deleted, and ones given another rule keep it
         let mut ops = records(&self.removed);
         let tasks = db.table("tasks")?;
         ops.extend(
             self.unlinked
                 .iter()
-                .filter(|&&id| tasks.get(id).is_ok())
+                .filter(|&&id| {
+                    tasks
+                        .get(id)
+                        .is_ok_and(|r| crate::db::record_to_task(r).recurrence_id.is_none())
+                })
                 .map(|&id| Op::Update {
                     id,
                     fields: vec![("recurrence_id".into(), self.recurrence_id.to_string())],
