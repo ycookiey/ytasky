@@ -62,6 +62,21 @@ fn commands_running_at_the_same_time_all_succeed() {
     assert_eq!(titles(tmp.path(), day), want);
 }
 
+/// Titles with full-width and no-break spaces, which the data files quote.
+#[test]
+fn titles_with_any_space_are_kept() {
+    let tmp = init();
+    let day = "2027-03-01";
+    let mut want = ["会議\u{3000}資料", "a\u{a0}b", "\u{3000}前後\u{3000}", "half width"];
+    for title in want {
+        run(tmp.path(), &["add", "-t", title, "-c", "3", "-D", "30", "--date", day]);
+    }
+    want.sort();
+    assert_eq!(titles(tmp.path(), day), want);
+    run(tmp.path(), &["edit", "1", "-t", "編集\u{3000}後"]);
+    assert!(titles(tmp.path(), day).contains(&"編集\u{3000}後".to_string()));
+}
+
 /// Categories are accepted by id, English name and Japanese name everywhere.
 #[test]
 fn category_names_are_accepted() {
