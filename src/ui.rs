@@ -114,7 +114,14 @@ fn draw_keybindings_bar(f: &mut Frame, area: Rect, app: &App) {
             vec![("Enter", "削除"), ("Esc", "キャンセル")]
         }
         InputMode::RecurrenceForm(_) => {
-            vec![("j/k", "選択"), ("h/l", "曜日"), ("Space", "切替"), ("Tab", "終了日"), ("Enter", "保存"), ("Esc", "キャンセル")]
+            vec![
+                ("j/k", "選択"),
+                ("h/l", "曜日"),
+                ("Space", "切替"),
+                ("Tab", "終了日"),
+                ("Enter", "保存"),
+                ("Esc", "キャンセル"),
+            ]
         }
         InputMode::BacklogSelect { .. } => {
             vec![("j/k", "移動"), ("Enter", "挿入"), ("Esc", "キャンセル")]
@@ -447,8 +454,7 @@ fn draw_backlog_panel(f: &mut Frame, area: Rect, app: &App) {
                         Style::default().fg(Color::DarkGray)
                     };
                     rows.push(
-                        Row::new(vec![Cell::from(header_text), Cell::from("")])
-                            .style(header_style),
+                        Row::new(vec![Cell::from(header_text), Cell::from("")]).style(header_style),
                     );
 
                     if expanded_for_render {
@@ -1046,10 +1052,7 @@ fn draw_gcal_confirm_modal(f: &mut Frame) {
         Line::from(""),
         Line::from("詳細指定や別カレンダーは `ytasky import-gcal --calendar ...` を使用。"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Enter: 実行    Esc: キャンセル",
-            muted,
-        )),
+        Line::from(Span::styled("Enter: 実行    Esc: キャンセル", muted)),
     ];
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
@@ -1318,7 +1321,14 @@ fn draw_recurrence_form_modal(f: &mut Frame, app: &App, form: &RecurrenceFormSta
         };
 
         let mut spans = vec![
-            Span::styled(arrow, if in_pattern && is_current { active } else { normal }),
+            Span::styled(
+                arrow,
+                if in_pattern && is_current {
+                    active
+                } else {
+                    normal
+                },
+            ),
             Span::styled(*label, label_style),
         ];
 
@@ -1357,7 +1367,11 @@ fn draw_recurrence_form_modal(f: &mut Frame, app: &App, form: &RecurrenceFormSta
                 } else {
                     format!("{:>2}", form.monthly_days[0])
                 };
-                let day_style = if in_pattern && is_current { active } else { normal };
+                let day_style = if in_pattern && is_current {
+                    active
+                } else {
+                    normal
+                };
                 spans.push(Span::styled(format!("[{day_text}]"), day_style));
                 spans.push(Span::styled(" 日", normal));
             } else {
@@ -1367,7 +1381,11 @@ fn draw_recurrence_form_modal(f: &mut Frame, app: &App, form: &RecurrenceFormSta
                     .unwrap_or("?");
                 spans.push(Span::styled(
                     format!("第N {weekday_label}曜 (Setpos で設定)"),
-                    if in_pattern && is_current { active } else { normal },
+                    if in_pattern && is_current {
+                        active
+                    } else {
+                        normal
+                    },
                 ));
             }
         }

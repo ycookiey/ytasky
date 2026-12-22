@@ -27,7 +27,9 @@ pub fn get_token() -> Result<GithubToken> {
     let output = Command::new("gh")
         .args(["auth", "token"])
         .output()
-        .context("`gh` の実行に失敗しました。GitHub CLI をインストールして `gh auth login` してください")?;
+        .context(
+            "`gh` の実行に失敗しました。GitHub CLI をインストールして `gh auth login` してください",
+        )?;
 
     if !output.status.success() {
         // stderr holds no token; pass its reason (such as not logged in) on to the message.

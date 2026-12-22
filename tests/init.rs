@@ -1,11 +1,7 @@
 use std::path::Path;
 
 fn setup_db(data_dir: &Path) -> ybasey::Database {
-    std::fs::write(
-        data_dir.join("_meta"),
-        "tz: Asia/Tokyo\nview_sync: async\n",
-    )
-    .unwrap();
+    std::fs::write(data_dir.join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
     ybasey::Database::open(data_dir, Some("test-init")).unwrap()
 }
 
@@ -26,10 +22,16 @@ fn test_init_creates_schema() {
     );
 
     let result = db.query("categories", "| count").unwrap();
-    assert!(result.contains("count=9"), "expected count=9, got: {result}");
+    assert!(
+        result.contains("count=9"),
+        "expected count=9, got: {result}"
+    );
 
     let result = db.query("tasks", "| count").unwrap();
-    assert!(result.contains("count=0"), "expected count=0, got: {result}");
+    assert!(
+        result.contains("count=0"),
+        "expected count=0, got: {result}"
+    );
 }
 
 /// A data dir that already has `.ybasey` counts as initialized.
@@ -73,16 +75,25 @@ fn test_init_force_reinitializes() {
     let mut db2 = setup_db(&data_dir);
     ytasky::init::apply_schema(&mut db2).unwrap();
 
-    assert!(db2.has_table("categories"), "categories missing after force reinit");
+    assert!(
+        db2.has_table("categories"),
+        "categories missing after force reinit"
+    );
     assert!(db2.has_table("tasks"), "tasks missing after force reinit");
-    assert!(db2.has_table("recurrences"), "recurrences missing after force reinit");
+    assert!(
+        db2.has_table("recurrences"),
+        "recurrences missing after force reinit"
+    );
     assert!(
         db2.has_table("recurrence_exceptions"),
         "recurrence_exceptions missing after force reinit"
     );
 
     let result = db2.query("categories", "| count").unwrap();
-    assert!(result.contains("count=9"), "expected count=9 after reinit, got: {result}");
+    assert!(
+        result.contains("count=9"),
+        "expected count=9 after reinit, got: {result}"
+    );
 }
 
 #[test]
@@ -148,7 +159,10 @@ fn test_external_id_upsert() {
     assert_eq!(id1, id2, "upsert by external_id must keep id stable");
 
     let result = db.query("tasks", "| count").unwrap();
-    assert!(result.contains("count=1"), "expected count=1, got: {result}");
+    assert!(
+        result.contains("count=1"),
+        "expected count=1, got: {result}"
+    );
 }
 
 #[test]
@@ -173,7 +187,10 @@ fn test_init_insert_and_view() {
     assert_eq!(id, 1, "first task id should be 1");
 
     let result = db.query("tasks", "| count").unwrap();
-    assert!(result.contains("count=1"), "expected count=1, got: {result}");
+    assert!(
+        result.contains("count=1"),
+        "expected count=1, got: {result}"
+    );
 
     // View files are written asynchronously, so poll for up to 500 ms.
     let view_file = data_dir.join("tasks").join("_v.upcoming_tasks");

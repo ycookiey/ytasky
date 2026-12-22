@@ -80,8 +80,6 @@ pub struct RecurrenceFormState {
     pub day_cursor: usize,
 }
 
-
-
 #[derive(Debug, Clone)]
 pub enum DeleteChoice {
     ThisDayOnly,
@@ -331,7 +329,6 @@ impl App {
         }
     }
 
-
     fn select_row_down(&mut self) {
         let max_row = self.cursor_tasks().len().saturating_sub(1);
         if self.row_cursor < max_row {
@@ -457,9 +454,7 @@ impl App {
             }
             return;
         }
-        if self.backlog_cursor == manual_count
-            && manual_count < self.backlog_tasks.len()
-        {
+        if self.backlog_cursor == manual_count && manual_count < self.backlog_tasks.len() {
             // From the first GitHub task to the header.
             self.backlog_header_focused = true;
         } else if self.backlog_cursor > 0 {
@@ -1469,7 +1464,11 @@ impl App {
 
         if let Some(recurrence_id) = task.recurrence_id {
             // Edit mode: prefill from the existing rule
-            let Some(rec) = self.recurrences.iter().find(|r| r.id == recurrence_id).cloned()
+            let Some(rec) = self
+                .recurrences
+                .iter()
+                .find(|r| r.id == recurrence_id)
+                .cloned()
             else {
                 self.status_message = Some("繰り返しルールが見つかりません".to_string());
                 return;
@@ -1784,7 +1783,10 @@ impl App {
     }
 
     pub fn backlog_github_count(&self) -> usize {
-        self.backlog_tasks.iter().filter(|t| is_github_task(t)).count()
+        self.backlog_tasks
+            .iter()
+            .filter(|t| is_github_task(t))
+            .count()
     }
 
     pub fn has_backlog_github_section(&self) -> bool {
@@ -2340,12 +2342,7 @@ impl Command for InsertFromBacklogCommand {
 
     fn redo(&mut self, db: &mut Database) -> anyhow::Result<()> {
         if let Some(sort) = self.inserted_sort {
-            crate::db::insert_backlog_task_at(
-                db,
-                self.task_id,
-                &self.target_date,
-                sort as usize,
-            )?;
+            crate::db::insert_backlog_task_at(db, self.task_id, &self.target_date, sort as usize)?;
         } else if let Some(index) = self.target_index {
             crate::db::insert_backlog_task_at(db, self.task_id, &self.target_date, index)?;
         } else {
@@ -2815,9 +2812,7 @@ pub(crate) const COMMON_BINDINGS: &[Binding] = &[
         },
     },
     Binding {
-        matcher: |k| {
-            k.code == KeyCode::Char('z') && k.modifiers.contains(KeyModifiers::CONTROL)
-        },
+        matcher: |k| k.code == KeyCode::Char('z') && k.modifiers.contains(KeyModifiers::CONTROL),
         hint: None,
         action: |a, _| {
             let r = a.undo();
@@ -2825,9 +2820,7 @@ pub(crate) const COMMON_BINDINGS: &[Binding] = &[
         },
     },
     Binding {
-        matcher: |k| {
-            k.code == KeyCode::Char('r') && k.modifiers.contains(KeyModifiers::CONTROL)
-        },
+        matcher: |k| k.code == KeyCode::Char('r') && k.modifiers.contains(KeyModifiers::CONTROL),
         hint: None,
         action: |a, _| {
             let r = a.redo();
@@ -2851,17 +2844,13 @@ pub(crate) const COMMON_BINDINGS: &[Binding] = &[
     },
     #[cfg(feature = "gcal")]
     Binding {
-        matcher: |k| {
-            k.code == KeyCode::Char('G') && k.modifiers.contains(KeyModifiers::SHIFT)
-        },
+        matcher: |k| k.code == KeyCode::Char('G') && k.modifiers.contains(KeyModifiers::SHIFT),
         hint: Some(("G", "GCal")),
         action: |a, _| a.input_mode = InputMode::GcalConfirm,
     },
     #[cfg(feature = "github")]
     Binding {
-        matcher: |k| {
-            k.code == KeyCode::Char('H') && k.modifiers.contains(KeyModifiers::SHIFT)
-        },
+        matcher: |k| k.code == KeyCode::Char('H') && k.modifiers.contains(KeyModifiers::SHIFT),
         hint: Some(("H", "GitHub")),
         action: |a, _| a.input_mode = InputMode::GithubConfirm,
     },
@@ -3075,7 +3064,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: test-only. Every test sets a temp dir, so the user's config is never used.
         unsafe { std::env::set_var("YTASKY_CONFIG_DIR", tmp.path().join("config")) };
-        std::fs::write(tmp.path().join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
+        std::fs::write(
+            tmp.path().join("_meta"),
+            "tz: Asia/Tokyo\nview_sync: async\n",
+        )
+        .unwrap();
         let mut db = Database::open(tmp.path(), Some("test-tui")).unwrap();
         crate::init::apply_schema(&mut db).unwrap();
         let app = App::new(db).unwrap();
@@ -3084,7 +3077,10 @@ mod tests {
     }
 
     fn shown(app: &App) -> Vec<&str> {
-        app.cursor_tasks().iter().map(|t| t.title.as_str()).collect()
+        app.cursor_tasks()
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect()
     }
 
     /// The TUI and its sync threads write through separate handles at the same time.
@@ -3093,7 +3089,14 @@ mod tests {
         let (_tmp, mut app, mut sync) = app_with_other_handle();
         let today = app.cursor_date().to_string();
         let add = |title: &str| {
-            Box::new(AddScheduledTaskCommand::new(today.clone(), title.into(), "3".into(), 30, None, None))
+            Box::new(AddScheduledTaskCommand::new(
+                today.clone(),
+                title.into(),
+                "3".into(),
+                30,
+                None,
+                None,
+            ))
         };
         crate::db::insert_task(&mut sync, &today, "sync1", "6", 30, None).unwrap();
         app.run_command(add("tui1")).unwrap();
@@ -3122,7 +3125,10 @@ mod tests {
         else {
             panic!("no form");
         };
-        assert_eq!((form.title.as_str(), form.duration_input.as_str()), ("new title", "45"));
+        assert_eq!(
+            (form.title.as_str(), form.duration_input.as_str()),
+            ("new title", "45")
+        );
 
         // Started elsewhere at 00:00, so the key completes it instead of starting it again.
         app.toggle_actual_for_selected().unwrap();
@@ -3189,13 +3195,16 @@ mod tests {
 
         let mut all_manual = vec![task(1, None), task(2, None)];
         partition_manual_first(&mut all_manual);
-        assert_eq!(all_manual.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            all_manual.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
 
-        let mut all_github = vec![
-            task(1, Some("github:o/r#1")),
-            task(2, Some("github:o/r#2")),
-        ];
+        let mut all_github = vec![task(1, Some("github:o/r#1")), task(2, Some("github:o/r#2"))];
         partition_manual_first(&mut all_github);
-        assert_eq!(all_github.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            all_github.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
     }
 }

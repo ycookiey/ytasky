@@ -64,7 +64,10 @@ impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Token")
             .field("access_token", &"[REDACTED]")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("expires_at", &self.expires_at)
             .field("scope", &self.scope)
             .finish()
@@ -116,10 +119,7 @@ pub fn login() -> Result<()> {
     let url = build_authorize_url(&credential, &redirect_uri, &challenge, &state);
     // A local process that sees the URL with `state` could forge the callback, so stderr
     // gets the URL with `state` redacted and only the browser gets the full URL.
-    eprintln!(
-        "ブラウザで認可してください: {}",
-        redact_state_in_url(&url)
-    );
+    eprintln!("ブラウザで認可してください: {}", redact_state_in_url(&url));
     if let Err(e) = webbrowser::open(&url) {
         eprintln!(
             "ブラウザを自動起動できませんでした ({e})。設定で許可した上で再試行してください。"
@@ -160,7 +160,10 @@ pub fn get_valid_token() -> Result<String> {
         let refreshed = refresh_access_token(&credential, refresh)?;
         // A refresh response may omit refresh_token; keep the stored one.
         let merged = Token {
-            refresh_token: refreshed.refresh_token.clone().or(token.refresh_token.clone()),
+            refresh_token: refreshed
+                .refresh_token
+                .clone()
+                .or(token.refresh_token.clone()),
             ..refreshed
         };
         save_token(&merged)?;
@@ -212,9 +215,7 @@ fn load_credential() -> Result<Credential> {
 /// would leak `code`, `code_verifier` and `client_secret`, so both must start with
 /// an official Google endpoint prefix.
 fn validate_oauth_endpoints(cred: &Credential) -> Result<()> {
-    const ALLOWED_AUTH_PREFIXES: &[&str] = &[
-        "https://accounts.google.com/",
-    ];
+    const ALLOWED_AUTH_PREFIXES: &[&str] = &["https://accounts.google.com/"];
     const ALLOWED_TOKEN_PREFIXES: &[&str] = &[
         "https://oauth2.googleapis.com/",
         "https://accounts.google.com/",
@@ -374,11 +375,8 @@ fn run_loopback_callback(
 
 fn respond_plain(request: tiny_http::Request, body: &str) {
     let response = tiny_http::Response::from_string(body).with_header(
-        tiny_http::Header::from_bytes(
-            &b"Content-Type"[..],
-            &b"text/plain; charset=utf-8"[..],
-        )
-        .unwrap(),
+        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/plain; charset=utf-8"[..])
+            .unwrap(),
     );
     let _ = request.respond(response);
 }
@@ -399,7 +397,10 @@ impl std::fmt::Debug for TokenResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenResponse")
             .field("access_token", &"[REDACTED]")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("expires_in", &self.expires_in)
             .field("scope", &self.scope)
             .finish()
@@ -553,9 +554,10 @@ mod tests {
     fn state_is_url_safe() {
         let s = generate_state();
         assert!(s.len() >= 32);
-        assert!(s.chars().all(|c| {
-            c.is_ascii_alphanumeric() || c == '-' || c == '_'
-        }));
+        assert!(
+            s.chars()
+                .all(|c| { c.is_ascii_alphanumeric() || c == '-' || c == '_' })
+        );
     }
 
     #[test]

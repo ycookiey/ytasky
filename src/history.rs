@@ -37,7 +37,11 @@ impl UndoManager {
         }
     }
 
-    pub fn execute_command(&mut self, db: &mut Database, mut command: Box<dyn Command>) -> Result<()> {
+    pub fn execute_command(
+        &mut self,
+        db: &mut Database,
+        mut command: Box<dyn Command>,
+    ) -> Result<()> {
         crate::db::locked(db, |db| command.execute(db))?;
         if self.undo_stack.len() >= self.max_size {
             self.undo_stack.remove(0);
@@ -114,8 +118,8 @@ impl Command for AddTaskCommand {
             self.duration_min,
             self.fixed_start,
         )?;
-        let task =
-            crate::db::load_task_by_id(db, id)?.context("追加後のタスク状態を取得できませんでした")?;
+        let task = crate::db::load_task_by_id(db, id)?
+            .context("追加後のタスク状態を取得できませんでした")?;
         self.inserted_task = Some(task);
         Ok(())
     }
@@ -179,8 +183,8 @@ impl EditTaskCommand {
 
 impl Command for EditTaskCommand {
     fn execute(&mut self, db: &mut Database) -> Result<()> {
-        let before =
-            crate::db::load_task_by_id(db, self.task_id)?.context("編集対象タスクが見つかりません")?;
+        let before = crate::db::load_task_by_id(db, self.task_id)?
+            .context("編集対象タスクが見つかりません")?;
         let date = before.date.clone();
         self.before_deadline = before.deadline.clone();
         self.before_sort_orders = crate::db::snapshot_sort_orders(db, &date)?;
@@ -256,8 +260,8 @@ impl DeleteTaskCommand {
 
 impl Command for DeleteTaskCommand {
     fn execute(&mut self, db: &mut Database) -> Result<()> {
-        let task =
-            crate::db::load_task_by_id(db, self.task_id)?.context("削除対象タスクが見つかりません")?;
+        let task = crate::db::load_task_by_id(db, self.task_id)?
+            .context("削除対象タスクが見つかりません")?;
         crate::db::delete_task(db, self.task_id)?;
         self.deleted_task = Some(task);
         Ok(())
@@ -438,7 +442,10 @@ fn restore_task(db: &mut Database, task: &Task) -> Result<()> {
         ("duration_min".into(), task.duration_min.to_string()),
         ("status".into(), "todo".into()),
         ("sort_order".into(), task.sort_order.to_string()),
-        ("is_backlog".into(), if task.is_backlog { "1" } else { "0" }.into()),
+        (
+            "is_backlog".into(),
+            if task.is_backlog { "1" } else { "0" }.into(),
+        ),
     ];
     if let Some(fs) = task.fixed_start {
         fields.push(("fixed_start".into(), fs.to_string()));

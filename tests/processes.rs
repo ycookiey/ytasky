@@ -53,12 +53,17 @@ fn commands_running_at_the_same_time_all_succeed() {
             s.spawn(move || {
                 for i in 0..5 {
                     let title = format!("cli{w}-{i}");
-                    run(dir, &["add", "-t", &title, "-c", "3", "-D", "30", "--date", day]);
+                    run(
+                        dir,
+                        &["add", "-t", &title, "-c", "3", "-D", "30", "--date", day],
+                    );
                 }
             });
         }
     });
-    let want: Vec<String> = (0..4).flat_map(|w| (0..5).map(move |i| format!("cli{w}-{i}"))).collect();
+    let want: Vec<String> = (0..4)
+        .flat_map(|w| (0..5).map(move |i| format!("cli{w}-{i}")))
+        .collect();
     assert_eq!(titles(tmp.path(), day), want);
 }
 
@@ -67,9 +72,17 @@ fn commands_running_at_the_same_time_all_succeed() {
 fn titles_with_any_space_are_kept() {
     let tmp = init();
     let day = "2027-03-01";
-    let mut want = ["会議\u{3000}資料", "a\u{a0}b", "\u{3000}前後\u{3000}", "half width"];
+    let mut want = [
+        "会議\u{3000}資料",
+        "a\u{a0}b",
+        "\u{3000}前後\u{3000}",
+        "half width",
+    ];
     for title in want {
-        run(tmp.path(), &["add", "-t", title, "-c", "3", "-D", "30", "--date", day]);
+        run(
+            tmp.path(),
+            &["add", "-t", title, "-c", "3", "-D", "30", "--date", day],
+        );
     }
     want.sort();
     assert_eq!(titles(tmp.path(), day), want);
@@ -86,19 +99,41 @@ fn category_names_are_accepted() {
         let out = run(tmp.path(), &["list", "--date", day]);
         let tasks: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let tasks = tasks.as_array().unwrap();
-        tasks.iter().map(|t| t["category_id"].as_str().unwrap().to_string()).collect()
+        tasks
+            .iter()
+            .map(|t| t["category_id"].as_str().unwrap().to_string())
+            .collect()
     };
     for category in ["3", "work", "Study", "開発・仕事", "errand"] {
-        run(tmp.path(), &["add", "-t", "x", "-c", category, "-D", "30", "--date", day]);
+        run(
+            tmp.path(),
+            &["add", "-t", "x", "-c", category, "-D", "30", "--date", day],
+        );
     }
     assert_eq!(categories(), ["3", "3", "4", "3", "9"]);
     run(tmp.path(), &["edit", "1", "-c", "sleep"]);
     assert_eq!(categories()[0], "1");
-    run(tmp.path(), &["add-backlog", "-t", "x", "-c", "meal", "-D", "30"]);
+    run(
+        tmp.path(),
+        &["add-backlog", "-t", "x", "-c", "meal", "-D", "30"],
+    );
     run(tmp.path(), &["edit-backlog", "6", "-c", "break"]);
-    run(tmp.path(), &[
-        "add-recurrence", "-t", "x", "-c", "commute", "-D", "30", "-p", "daily", "--start-date", "2027-04-01",
-    ]);
+    run(
+        tmp.path(),
+        &[
+            "add-recurrence",
+            "-t",
+            "x",
+            "-c",
+            "commute",
+            "-D",
+            "30",
+            "-p",
+            "daily",
+            "--start-date",
+            "2027-04-01",
+        ],
+    );
     run(tmp.path(), &["edit-recurrence", "1", "-c", "exercise"]);
 
     let out = ytasky(tmp.path())
@@ -107,7 +142,10 @@ fn category_names_are_accepted() {
         .unwrap();
     assert!(!out.status.success());
     let message = String::from_utf8_lossy(&out.stderr);
-    assert!(message.contains("wrok") && message.contains("3 開発・仕事 (work)"), "{message}");
+    assert!(
+        message.contains("wrok") && message.contains("3 開発・仕事 (work)"),
+        "{message}"
+    );
     assert_eq!(categories().len(), 5);
 }
 
@@ -135,7 +173,12 @@ mod mcp {
                 .unwrap();
             let input = child.stdin.take();
             let output = BufReader::new(child.stdout.take().unwrap());
-            let mut server = Server { child, input, output, last_id: 0 };
+            let mut server = Server {
+                child,
+                input,
+                output,
+                last_id: 0,
+            };
             server.request(
                 "initialize",
                 json!({
@@ -158,7 +201,10 @@ mod mcp {
             self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
             loop {
                 let mut line = String::new();
-                assert!(self.output.read_line(&mut line).unwrap() > 0, "the server has exited");
+                assert!(
+                    self.output.read_line(&mut line).unwrap() > 0,
+                    "the server has exited"
+                );
                 let reply: Value = serde_json::from_str(&line).unwrap();
                 if reply["id"] == id {
                     return reply;
@@ -167,7 +213,10 @@ mod mcp {
         }
 
         fn call(&mut self, tool: &str, arguments: Value) -> Value {
-            let reply = self.request("tools/call", json!({ "name": tool, "arguments": arguments }));
+            let reply = self.request(
+                "tools/call",
+                json!({ "name": tool, "arguments": arguments }),
+            );
             let text = reply["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{tool}: {reply}"));
@@ -187,21 +236,28 @@ mod mcp {
         let tmp = init();
         let mut server = Server::start(tmp.path());
         let day = "2027-03-01";
-        let names =
-            ["sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand"];
+        let names = [
+            "sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand",
+        ];
         for name in names {
             let task = json!({ "title": name, "category": name, "duration": 30, "date": day });
             server.call("add_task", task);
         }
         let ids = |list: &Value| -> Vec<String> {
             let tasks = list["tasks"].as_array().unwrap();
-            tasks.iter().map(|t| t["category_id"].as_str().unwrap().to_string()).collect()
+            tasks
+                .iter()
+                .map(|t| t["category_id"].as_str().unwrap().to_string())
+                .collect()
         };
         let list = server.call("list_tasks", json!({ "date": day }));
         assert_eq!(ids(&list), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
         server.call("edit_task", json!({ "id": 1, "category": "work" }));
-        server.call("add_backlog", json!({ "title": "x", "category": "study", "duration": 30 }));
+        server.call(
+            "add_backlog",
+            json!({ "title": "x", "category": "study", "duration": 30 }),
+        );
         server.call("edit_backlog", json!({ "id": 10, "category": "errand" }));
         server.call("edit_task", json!({ "id": 2, "title": "category kept" }));
         let list = server.call("list_tasks", json!({ "date": day }));
@@ -242,8 +298,13 @@ mod mcp {
             "tools/call",
             json!({ "name": "add_recurrence", "arguments": rule("MO,WE") }),
         );
-        let message = reply["error"]["message"].as_str().unwrap_or_else(|| panic!("{reply}"));
-        assert!(message.contains("MO,WE") && message.contains("days"), "{message}");
+        let message = reply["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{reply}"));
+        assert!(
+            message.contains("MO,WE") && message.contains("days"),
+            "{message}"
+        );
         server.call("add_recurrence", rule(r#"{"days":[1,3]}"#));
 
         let mut db = ybasey::Database::open(&tmp.path().join("data"), Some("other")).unwrap();
@@ -255,13 +316,19 @@ mod mcp {
             ("pattern_data", "none"),
             ("start_date", "2027-01-04"),
         ];
-        let fields: Vec<_> =
-            fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        db.insert("recurrences", ybasey::NewRecord::from(fields))
+            .unwrap();
 
         let day = server.call("list_tasks", json!({ "date": "2027-01-04" }));
         assert_eq!(day["tasks"].as_array().unwrap().len(), 1);
-        assert!(day["warnings"][0].as_str().unwrap().contains("壊れた規則"), "{day}");
+        assert!(
+            day["warnings"][0].as_str().unwrap().contains("壊れた規則"),
+            "{day}"
+        );
         assert_eq!(titles(tmp.path(), "2027-01-06"), ["週次"]);
     }
 
@@ -316,7 +383,20 @@ mod mcp {
                 });
             }
             for i in 0..6 {
-                run(tmp.path(), &["add", "-t", &format!("cli-{i}"), "-c", "3", "-D", "30", "--date", day]);
+                run(
+                    tmp.path(),
+                    &[
+                        "add",
+                        "-t",
+                        &format!("cli-{i}"),
+                        "-c",
+                        "3",
+                        "-D",
+                        "30",
+                        "--date",
+                        day,
+                    ],
+                );
             }
         });
 

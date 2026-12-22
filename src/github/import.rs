@@ -76,9 +76,7 @@ pub fn import_queries(
                 }
             }
             Err(e) => {
-                summary
-                    .errors
-                    .push(format!("query \"{query}\" 失敗: {e}"));
+                summary.errors.push(format!("query \"{query}\" 失敗: {e}"));
             }
         }
     }
@@ -89,9 +87,7 @@ pub fn import_queries(
     for (task_id, ext) in &detection.closed {
         match crate::db::set_task_status_done(db, *task_id) {
             Ok(()) => summary.closed_done += 1,
-            Err(e) => summary
-                .errors
-                .push(format!("done 遷移失敗 {ext}: {e}")),
+            Err(e) => summary.errors.push(format!("done 遷移失敗 {ext}: {e}")),
         }
     }
     summary.errors.extend(detection.errors);
@@ -296,7 +292,15 @@ mod tests {
         let mut seen = HashSet::new();
         let mut summary = ImportSummary::default();
 
-        handle_issue(&mut db, &issue(12, "バグ修正", Some("2026-06-15T00:00:00Z")), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(12, "バグ修正", Some("2026-06-15T00:00:00Z")),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         assert_eq!(summary.created, 1);
         assert_eq!(summary.updated, 0);
 
@@ -321,7 +325,15 @@ mod tests {
         let mut summary = ImportSummary::default();
         for db in [&mut db, &mut other] {
             let mut seen = HashSet::new();
-            handle_issue(db, &issue(12, "一度だけ", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+            handle_issue(
+                db,
+                &issue(12, "一度だけ", None),
+                &opts,
+                chrono_tz::UTC,
+                &mut seen,
+                &mut summary,
+            )
+            .unwrap();
         }
         assert_eq!((summary.created, summary.updated), (1, 1));
         assert_eq!(crate::db::load_backlog_tasks(&other).unwrap().len(), 1);
@@ -335,16 +347,33 @@ mod tests {
 
         // First insert
         let mut seen = HashSet::new();
-        handle_issue(&mut db, &issue(12, "旧タイトル", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(12, "旧タイトル", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         let id = crate::db::load_backlog_tasks(&mut db).unwrap()[0].id;
 
         // Simulate the user changing category/duration by hand
-        crate::db::update_task_with_deadline(&mut db, id, "旧タイトル", "5", 90, None, None).unwrap();
+        crate::db::update_task_with_deadline(&mut db, id, "旧タイトル", "5", 90, None, None)
+            .unwrap();
 
         // Second import: the title changed
         let mut seen2 = HashSet::new();
         let mut summary2 = ImportSummary::default();
-        handle_issue(&mut db, &issue(12, "新タイトル", None), &opts, chrono_tz::UTC, &mut seen2, &mut summary2).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(12, "新タイトル", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen2,
+            &mut summary2,
+        )
+        .unwrap();
         assert_eq!(summary2.created, 0);
         assert_eq!(summary2.updated, 1);
 
@@ -364,7 +393,15 @@ mod tests {
         let mut summary = ImportSummary::default();
 
         let mut seen = HashSet::new();
-        handle_issue(&mut db, &issue(30, "reopen対象", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(30, "reopen対象", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         let id = crate::db::load_backlog_tasks(&mut db).unwrap()[0].id;
 
         // As detect_closed does: mark the closed issue done
@@ -375,7 +412,15 @@ mod tests {
         // Reopened upstream: import again
         let mut seen2 = HashSet::new();
         let mut summary2 = ImportSummary::default();
-        handle_issue(&mut db, &issue(30, "reopen対象", None), &opts, chrono_tz::UTC, &mut seen2, &mut summary2).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(30, "reopen対象", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen2,
+            &mut summary2,
+        )
+        .unwrap();
         assert_eq!(summary2.updated, 1);
         let tasks = crate::db::load_backlog_tasks(&mut db).unwrap();
         assert_eq!(tasks.len(), 1, "reopen された issue が backlog に復帰する");
@@ -404,8 +449,24 @@ mod tests {
         let mut seen = HashSet::new();
         let mut summary = ImportSummary::default();
 
-        handle_issue(&mut db, &issue(12, "x", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
-        handle_issue(&mut db, &issue(12, "x", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(12, "x", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
+        handle_issue(
+            &mut db,
+            &issue(12, "x", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         assert_eq!(summary.created, 1);
         assert_eq!(crate::db::load_backlog_tasks(&mut db).unwrap().len(), 1);
     }
@@ -442,8 +503,24 @@ mod tests {
         let mut summary = ImportSummary::default();
 
         // GitHub backlog: 2 tasks
-        handle_issue(&mut db, &issue(10, "a", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
-        handle_issue(&mut db, &issue(11, "b", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(10, "a", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
+        handle_issue(
+            &mut db,
+            &issue(11, "b", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         // Manual backlog: 1 task (no external_id, so not a target)
         crate::db::insert_backlog_task(&mut db, "手動", "3", 30, None).unwrap();
 
@@ -469,7 +546,15 @@ mod tests {
         let mut seen = HashSet::new();
         let mut summary = ImportSummary::default();
 
-        handle_issue(&mut db, &issue(20, "y", None), &opts, chrono_tz::UTC, &mut seen, &mut summary).unwrap();
+        handle_issue(
+            &mut db,
+            &issue(20, "y", None),
+            &opts,
+            chrono_tz::UTC,
+            &mut seen,
+            &mut summary,
+        )
+        .unwrap();
         // Moved to the schedule (is_backlog=false), so not a target
         let id = crate::db::load_backlog_tasks(&mut db).unwrap()[0].id;
         crate::db::set_backlog_flag(&mut db, id, false).unwrap();

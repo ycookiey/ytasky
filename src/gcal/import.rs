@@ -58,17 +58,29 @@ pub fn import_range(
     let time_min = gtz::date_to_rfc3339_at_midnight(from, tz)?;
     let time_max = gtz::date_to_rfc3339_at_midnight(to + chrono::Duration::days(1), tz)?;
 
-    let events =
-        api::list_events(&access_token, &opts.calendar_id, &time_min, &time_max, false)?;
+    let events = api::list_events(
+        &access_token,
+        &opts.calendar_id,
+        &time_min,
+        &time_max,
+        false,
+    )?;
 
     let mut summary = ImportSummary::default();
     for ev in &events {
-        match handle_event(db, &access_token, ev, &time_min, &time_max, opts, tz, &mut summary) {
+        match handle_event(
+            db,
+            &access_token,
+            ev,
+            &time_min,
+            &time_max,
+            opts,
+            tz,
+            &mut summary,
+        ) {
             Ok(()) => {}
             Err(e) => {
-                summary
-                    .errors
-                    .push(format!("event {}: {}", ev.id, e));
+                summary.errors.push(format!("event {}: {}", ev.id, e));
                 summary.skipped += 1;
             }
         }
@@ -119,9 +131,8 @@ fn handle_event(
 
         match rrule::parse_recurrence_rules(rules, start_date) {
             Ok(parsed) => {
-                let inserted = upsert_recurrence(
-                    db, event, opts, start_date, start_min, duration, &parsed,
-                )?;
+                let inserted =
+                    upsert_recurrence(db, event, opts, start_date, start_min, duration, &parsed)?;
                 summary_count_recurrence(summary, &parsed);
                 if inserted {
                     summary.created += 1;
@@ -240,15 +251,10 @@ fn upsert_recurrence(
     duration: i32,
     parsed: &ParsedRecurrence,
 ) -> Result<bool> {
-    let title = sanitize_text(
-        event
-            .summary
-            .as_deref()
-            .unwrap_or("(無題)"),
-    );
+    let title = sanitize_text(event.summary.as_deref().unwrap_or("(無題)"));
     let ext = external_id(&opts.calendar_id, &event.id);
-    let pattern_data_json = serde_json::to_string(&parsed.pattern_data)
-        .context("pattern_data JSON 化失敗")?;
+    let pattern_data_json =
+        serde_json::to_string(&parsed.pattern_data).context("pattern_data JSON 化失敗")?;
 
     let mut fields = vec![
         ("title".into(), title),
@@ -388,7 +394,12 @@ mod tests {
             upsert_single_task(db, &event, &ImportOptions::default(), jst(), &mut summary).unwrap();
         }
         assert_eq!((summary.created, summary.updated), (1, 1));
-        assert_eq!(crate::db::load_tasks(&mut other, "2026-05-16").unwrap().len(), 1);
+        assert_eq!(
+            crate::db::load_tasks(&mut other, "2026-05-16")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -409,9 +420,23 @@ mod tests {
         let ev = Event {
             id: "rec1".into(),
             summary: Some("Standup".into()),
-            ..make_event("rec1", "Standup", "2026-05-18T09:00:00+09:00", "2026-05-18T09:15:00+09:00")
+            ..make_event(
+                "rec1",
+                "Standup",
+                "2026-05-18T09:00:00+09:00",
+                "2026-05-18T09:15:00+09:00",
+            )
         };
-        upsert_recurrence(&mut db, &ev, &opts, NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(), 540, 15, &parsed).unwrap();
+        upsert_recurrence(
+            &mut db,
+            &ev,
+            &opts,
+            NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+            540,
+            15,
+            &parsed,
+        )
+        .unwrap();
 
         let count = db.query("recurrences", "| count").unwrap();
         assert!(count.contains("count=1"), "got {count}");
@@ -500,8 +525,26 @@ mod tests {
             "2026-05-18T09:00:00+09:00",
             "2026-05-18T09:30:00+09:00",
         );
-        upsert_recurrence(&mut db, &ev, &opts, NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(), 540, 30, &parsed).unwrap();
-        upsert_recurrence(&mut db, &ev, &opts, NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(), 540, 30, &parsed).unwrap();
+        upsert_recurrence(
+            &mut db,
+            &ev,
+            &opts,
+            NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+            540,
+            30,
+            &parsed,
+        )
+        .unwrap();
+        upsert_recurrence(
+            &mut db,
+            &ev,
+            &opts,
+            NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+            540,
+            30,
+            &parsed,
+        )
+        .unwrap();
 
         let count = db.query("recurrences", "| count").unwrap();
         assert!(count.contains("count=1"), "got {count}");

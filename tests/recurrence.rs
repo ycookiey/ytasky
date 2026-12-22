@@ -5,11 +5,7 @@ use std::path::Path;
 // ---- setup helper ------------------------------------------------------------
 
 fn setup_db(data_dir: &Path) -> ybasey::Database {
-    std::fs::write(
-        data_dir.join("_meta"),
-        "tz: Asia/Tokyo\nview_sync: async\n",
-    )
-    .unwrap();
+    std::fs::write(data_dir.join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
     let mut db = ybasey::Database::open(data_dir, Some("test-db")).unwrap();
     ytasky::init::apply_schema(&mut db).unwrap();
     db
@@ -36,7 +32,15 @@ fn insert_recurrence(
     end_date: Option<&str>,
 ) -> i64 {
     ytasky::db::insert_recurrence(
-        db, title, "1", 30, None, pattern, pattern_data, start_date, end_date,
+        db,
+        title,
+        "1",
+        30,
+        None,
+        pattern,
+        pattern_data,
+        start_date,
+        end_date,
     )
     .unwrap()
 }
@@ -150,17 +154,24 @@ fn test_weekly_interval_2_tuesday() {
     let from = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
     let to = NaiveDate::from_ymd_opt(2026, 4, 30).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
-    assert_eq!(dates, vec![
-        NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 4, 28).unwrap(),
-    ]);
+    assert_eq!(
+        dates,
+        vec![
+            NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 4, 28).unwrap(),
+        ]
+    );
 }
 
 #[test]
 fn test_monthly_interval_2_bymonthday() {
     use chrono::NaiveDate;
     // The 15th of every other month, starting 2026-04-15.
-    let rec = make_rec("monthly", Some(r#"{"days":[15],"interval":2}"#), "2026-04-15");
+    let rec = make_rec(
+        "monthly",
+        Some(r#"{"days":[15],"interval":2}"#),
+        "2026-04-15",
+    );
     let from = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
     let to = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
@@ -177,12 +188,15 @@ fn test_monthly_setpos_2nd_tuesday() {
     let to = NaiveDate::from_ymd_opt(2026, 7, 31).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
     // 4/14, 5/12, 6/9, 7/14
-    assert_eq!(dates, vec![
-        NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 6, 9).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 7, 14).unwrap(),
-    ]);
+    assert_eq!(
+        dates,
+        vec![
+            NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 5, 12).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 6, 9).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 7, 14).unwrap(),
+        ]
+    );
 }
 
 #[test]
@@ -194,12 +208,15 @@ fn test_monthly_setpos_last_friday() {
     let to = NaiveDate::from_ymd_opt(2026, 7, 31).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
     // 4/24, 5/29, 6/26, 7/31
-    assert_eq!(dates, vec![
-        NaiveDate::from_ymd_opt(2026, 4, 24).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 5, 29).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 6, 26).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 7, 31).unwrap(),
-    ]);
+    assert_eq!(
+        dates,
+        vec![
+            NaiveDate::from_ymd_opt(2026, 4, 24).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 5, 29).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 6, 26).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 7, 31).unwrap(),
+        ]
+    );
 }
 
 #[test]
@@ -211,11 +228,14 @@ fn test_monthly_setpos_last_day_boundary() {
     let to = NaiveDate::from_ymd_opt(2026, 3, 31).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
     // 1/28, 2/25, 3/25
-    assert_eq!(dates, vec![
-        NaiveDate::from_ymd_opt(2026, 1, 28).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 2, 25).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 3, 25).unwrap(),
-    ]);
+    assert_eq!(
+        dates,
+        vec![
+            NaiveDate::from_ymd_opt(2026, 1, 28).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 2, 25).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 3, 25).unwrap(),
+        ]
+    );
 }
 
 #[test]
@@ -225,7 +245,10 @@ fn test_target_before_start_date_returns_false() {
     let from = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
     let to = NaiveDate::from_ymd_opt(2026, 4, 9).unwrap();
     let dates = ytasky::recurrence::generate_dates_for_recurrence(&rec, from, to).unwrap();
-    assert!(dates.is_empty(), "expected no dates before start_date, got {dates:?}");
+    assert!(
+        dates.is_empty(),
+        "expected no dates before start_date, got {dates:?}"
+    );
 }
 
 // ---- expand_recurrences_to_horizon ---------------------------------------------
@@ -242,7 +265,11 @@ fn test_expand_to_horizon_daily() {
 
     let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
     // The horizon is about 2 years ahead (~730 days), today included.
-    assert!(result.total_inserted >= 700, "inserted: {}", result.total_inserted);
+    assert!(
+        result.total_inserted >= 700,
+        "inserted: {}",
+        result.total_inserted
+    );
     assert!(result.total_inserted <= 740);
 }
 
@@ -255,11 +282,22 @@ fn test_expand_to_horizon_weekly() {
     let today = chrono::Local::now().date_naive();
     let start_str = today.format("%Y-%m-%d").to_string();
     // Mondays (1) and Wednesdays (3).
-    insert_recurrence(&mut db, "weekly task", "weekly", Some(r#"{"days":[1,3]}"#), &start_str, None);
+    insert_recurrence(
+        &mut db,
+        "weekly task",
+        "weekly",
+        Some(r#"{"days":[1,3]}"#),
+        &start_str,
+        None,
+    );
 
     let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
     // About 104 weeks with 2 days each: ~208 tasks.
-    assert!(result.total_inserted >= 200, "inserted: {}", result.total_inserted);
+    assert!(
+        result.total_inserted >= 200,
+        "inserted: {}",
+        result.total_inserted
+    );
     assert!(result.total_inserted <= 216);
 }
 
@@ -292,11 +330,22 @@ fn test_expand_to_horizon_with_end_date() {
     // end_date is 3 months from today.
     let end = today + chrono::Months::new(3);
     let end_str = end.format("%Y-%m-%d").to_string();
-    insert_recurrence(&mut db, "daily task", "daily", None, &start_str, Some(&end_str));
+    insert_recurrence(
+        &mut db,
+        "daily task",
+        "daily",
+        None,
+        &start_str,
+        Some(&end_str),
+    );
 
     let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
     // About 90 days (±1).
-    assert!(result.total_inserted >= 88, "inserted: {}", result.total_inserted);
+    assert!(
+        result.total_inserted >= 88,
+        "inserted: {}",
+        result.total_inserted
+    );
     assert!(result.total_inserted <= 93);
 }
 
@@ -312,12 +361,18 @@ fn test_expand_to_horizon_with_exceptions() {
 
     // Make today and tomorrow exceptions.
     let tomorrow = today + chrono::Duration::days(1);
-    ytasky::db::add_recurrence_exception(&mut db, rec_id, &today.format("%Y-%m-%d").to_string()).unwrap();
-    ytasky::db::add_recurrence_exception(&mut db, rec_id, &tomorrow.format("%Y-%m-%d").to_string()).unwrap();
+    ytasky::db::add_recurrence_exception(&mut db, rec_id, &today.format("%Y-%m-%d").to_string())
+        .unwrap();
+    ytasky::db::add_recurrence_exception(&mut db, rec_id, &tomorrow.format("%Y-%m-%d").to_string())
+        .unwrap();
 
     let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
     // 2 years minus 2 days: ~728 tasks.
-    assert!(result.total_inserted >= 698, "inserted: {}", result.total_inserted);
+    assert!(
+        result.total_inserted >= 698,
+        "inserted: {}",
+        result.total_inserted
+    );
     assert!(result.total_inserted <= 738);
 }
 
@@ -377,9 +432,7 @@ fn test_replace_future_tasks_preserves_completed() {
     // Give yesterday's task an actual_start so it counts as done.
     let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
     let tasks = ytasky::db::load_tasks(&mut db, &yesterday_str).unwrap();
-    let completed = tasks
-        .iter()
-        .find(|t| t.recurrence_id == Some(rec_id));
+    let completed = tasks.iter().find(|t| t.recurrence_id == Some(rec_id));
     if let Some(t) = completed {
         ytasky::db::update_actual(&mut db, t.id, Some(480), Some(510)).unwrap();
     }
@@ -433,12 +486,20 @@ fn test_expand_skips_unusable_rules() {
             ("pattern_data", data),
             ("start_date", today.as_str()),
         ];
-        let fields: Vec<_> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        db.insert("recurrences", ybasey::NewRecord::from(fields))
+            .unwrap();
     }
     insert_recurrence(&mut db, "daily task", "daily", None, &today, None);
 
     let result = ytasky::recurrence::expand_recurrences_to_horizon(&mut db).unwrap();
-    assert!((730..=732).contains(&result.total_inserted), "{}", result.total_inserted);
+    assert!(
+        (730..=732).contains(&result.total_inserted),
+        "{}",
+        result.total_inserted
+    );
     assert_eq!(ytasky::recurrence::rule_warnings(&db).unwrap().len(), 2);
 }

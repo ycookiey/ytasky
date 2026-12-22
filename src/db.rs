@@ -14,10 +14,7 @@ const BACKLOG_DATE: &str = "9999-12-31";
 /// it returns. Every sequence that reads and then writes goes through this, since the
 /// TUI, its sync threads, the MCP servers and the CLI all write to the same files.
 /// Calls nest. Do not wait for the network inside.
-pub fn locked<T>(
-    db: &mut Database,
-    f: impl FnOnce(&mut Database) -> Result<T>,
-) -> Result<T> {
+pub fn locked<T>(db: &mut Database, f: impl FnOnce(&mut Database) -> Result<T>) -> Result<T> {
     db.with_write_lock(f)?
 }
 
@@ -388,9 +385,7 @@ fn fixed_position_unchanged(
         .list()
         .iter()
         .map(|r| record_to_task(r))
-        .filter(|t| {
-            t.date == date && !t.is_backlog && t.id != task_id && t.fixed_start.is_some()
-        })
+        .filter(|t| t.date == date && !t.is_backlog && t.id != task_id && t.fixed_start.is_some())
         .map(|t| t.fixed_start.unwrap())
         .collect();
     let rank_old = other_fs.iter().filter(|&&f| f < old).count();
@@ -563,8 +558,9 @@ pub fn load_categories(db: &Database) -> Result<Vec<crate::model::Category>> {
 }
 
 /// English names of the seeded categories, in the order of their ids.
-const CATEGORY_NAMES: [&str; 9] =
-    ["sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand"];
+const CATEGORY_NAMES: [&str; 9] = [
+    "sleep", "meal", "work", "study", "exercise", "personal", "break", "commute", "errand",
+];
 
 /// Finds the category a user named by its id, its name or its English name.
 pub fn resolve_category(db: &Database, input: &str) -> Result<String> {
@@ -599,14 +595,22 @@ pub fn resolve_category(db: &Database, input: &str) -> Result<String> {
 
 pub fn load_recurrences(db: &Database) -> Result<Vec<crate::model::Recurrence>> {
     let table = db.table("recurrences")?;
-    let mut recs: Vec<_> = table.list().iter().map(|r| record_to_recurrence(r)).collect();
+    let mut recs: Vec<_> = table
+        .list()
+        .iter()
+        .map(|r| record_to_recurrence(r))
+        .collect();
     recs.sort_by_key(|r| r.id);
     Ok(recs)
 }
 
 pub fn load_task_by_id(db: &Database, id: i64) -> Result<Option<crate::model::Task>> {
     let table = db.table("tasks")?;
-    Ok(table.list().into_iter().find(|r| r.id == id as u64).map(record_to_task))
+    Ok(table
+        .list()
+        .into_iter()
+        .find(|r| r.id == id as u64)
+        .map(record_to_task))
 }
 
 /// Position of a task: (date, sort_order, is_backlog).
@@ -632,7 +636,15 @@ pub fn insert_task(
     duration_min: i32,
     fixed_start: Option<i32>,
 ) -> Result<i64> {
-    insert_task_with_deadline(db, date, title, category_id, duration_min, fixed_start, None)
+    insert_task_with_deadline(
+        db,
+        date,
+        title,
+        category_id,
+        duration_min,
+        fixed_start,
+        None,
+    )
 }
 
 pub fn insert_task_with_deadline(
@@ -708,8 +720,7 @@ pub fn update_task_with_deadline(
     deadline: Option<&str>,
 ) -> Result<()> {
     locked(db, |db| {
-        let before = load_task_by_id(db, id)?
-            .context("編集対象タスクが見つかりません")?;
+        let before = load_task_by_id(db, id)?.context("編集対象タスクが見つかりません")?;
         let date = before.date.clone();
         let fixed_changed = before.fixed_start != fixed_start;
 
@@ -929,7 +940,9 @@ pub fn update_task_imported_fields(
         ("title".into(), title.into()),
         (
             "deadline".into(),
-            deadline.map(|d| d.to_string()).unwrap_or_else(|| "_".into()),
+            deadline
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "_".into()),
         ),
         ("status".into(), "todo".into()),
     ];
@@ -1322,11 +1335,7 @@ pub fn create_recurrence_from_task(
     })
 }
 
-pub fn add_recurrence_exception(
-    db: &mut Database,
-    recurrence_id: i64,
-    date: &str,
-) -> Result<()> {
+pub fn add_recurrence_exception(db: &mut Database, recurrence_id: i64, date: &str) -> Result<()> {
     locked(db, |db| {
         // Skip when an exception with the same recurrence_id and date exists
         let already_exists = {
@@ -1448,11 +1457,7 @@ fn insert_recurring_task(
 // ---- History --------------------------------------------------------------------
 
 /// Operation history, read from the database log.
-pub fn query_history(
-    db: &Database,
-    table: Option<&str>,
-    limit: usize,
-) -> Result<Vec<String>> {
+pub fn query_history(db: &Database, table: Option<&str>, limit: usize) -> Result<Vec<String>> {
     db.query_log_tail(table, limit).map_err(Into::into)
 }
 
@@ -1469,10 +1474,7 @@ pub fn normalize_backlog_sort_order_pub(db: &mut Database) -> Result<()> {
 }
 
 /// Totals per category for a date.
-pub fn report_by_category(
-    db: &Database,
-    date: &str,
-) -> Result<Vec<crate::model::CategoryReport>> {
+pub fn report_by_category(db: &Database, date: &str) -> Result<Vec<crate::model::CategoryReport>> {
     use std::collections::HashMap;
 
     let tasks: Vec<crate::model::Task> = {
@@ -1540,12 +1542,14 @@ pub fn report_by_title(db: &Database, date: &str) -> Result<Vec<crate::model::Ti
 
     let mut result: Vec<crate::model::TitleReport> = agg
         .into_iter()
-        .map(|((title, category_id), (planned, actual))| crate::model::TitleReport {
-            title,
-            category_id,
-            planned_min: planned,
-            actual_min: actual,
-        })
+        .map(
+            |((title, category_id), (planned, actual))| crate::model::TitleReport {
+                title,
+                category_id,
+                planned_min: planned,
+                actual_min: actual,
+            },
+        )
         .collect();
     result.sort_by(|a, b| {
         b.planned_min

@@ -108,8 +108,8 @@ pub fn matches_recurrence_pattern(rec: &Recurrence, target_date: NaiveDate) -> R
                 return Ok(false);
             }
             // Count weeks from the Monday of the start date's week to apply interval
-            let start_monday =
-                start_date - chrono::Duration::days(start_date.weekday().num_days_from_monday() as i64);
+            let start_monday = start_date
+                - chrono::Duration::days(start_date.weekday().num_days_from_monday() as i64);
             let target_monday = target_date
                 - chrono::Duration::days(target_date.weekday().num_days_from_monday() as i64);
             let delta_weeks = (target_monday - start_monday).num_days() / 7;
@@ -198,9 +198,14 @@ pub fn rule_warnings(db: &Database) -> Result<Vec<String>> {
     Ok(crate::db::load_recurrences(db)?
         .iter()
         .filter_map(|r| {
-            check_rule(&r.pattern, r.pattern_data.as_deref(), &r.start_date, r.end_date.as_deref())
-                .err()
-                .map(|e| format!("繰り返し {} ({}) の設定が不正です: {e}", r.id, r.title))
+            check_rule(
+                &r.pattern,
+                r.pattern_data.as_deref(),
+                &r.start_date,
+                r.end_date.as_deref(),
+            )
+            .err()
+            .map(|e| format!("繰り返し {} ({}) の設定が不正です: {e}", r.id, r.title))
         })
         .collect())
 }
@@ -209,10 +214,9 @@ fn parse_pattern_data(pattern_data: Option<&str>) -> Result<crate::model::Patter
     let Some(raw) = pattern_data else {
         return Ok(crate::model::PatternData::default());
     };
-    serde_json::from_str::<crate::model::PatternData>(raw)
-        .with_context(|| {
-            format!("pattern_data の JSON が不正です: {raw} (例: {{\"days\":[1,3,5],\"interval\":2}})")
-        })
+    serde_json::from_str::<crate::model::PatternData>(raw).with_context(|| {
+        format!("pattern_data の JSON が不正です: {raw} (例: {{\"days\":[1,3,5],\"interval\":2}})")
+    })
 }
 
 /// Last day (1-31) of the given month
@@ -354,10 +358,7 @@ fn expand_recurrences_locked(db: &mut Database) -> Result<ExpandResult> {
         });
     }
 
-    let expand_from = std::cmp::max(
-        config.horizon_date + chrono::Duration::days(1),
-        today,
-    );
+    let expand_from = std::cmp::max(config.horizon_date + chrono::Duration::days(1), today);
 
     let recurrences = crate::db::load_recurrences(db)?;
     if recurrences.is_empty() {

@@ -27,10 +27,7 @@ pub fn run_init(force: bool, yes: bool) -> Result<()> {
 
     // Confirmation prompt
     if !yes {
-        eprint!(
-            "Initialize ybasey schema at {}? [y/N] ",
-            data_dir.display()
-        );
+        eprint!("Initialize ybasey schema at {}? [y/N] ", data_dir.display());
         let mut input = String::new();
         std::io::stdin().read_line(&mut input)?;
         if !input.trim().eq_ignore_ascii_case("y") {
@@ -234,7 +231,12 @@ pub fn ensure_schema_exists() -> Result<()> {
     }
     // Check that the tables exist
     let db = ybasey::Database::open(&data_dir, Some("ytasky-check"))?;
-    let required = ["categories", "tasks", "recurrences", "recurrence_exceptions"];
+    let required = [
+        "categories",
+        "tasks",
+        "recurrences",
+        "recurrence_exceptions",
+    ];
     for table in &required {
         if !db.has_table(table) {
             eprintln!(

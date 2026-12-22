@@ -9,11 +9,7 @@ use tempfile::TempDir;
 use ybasey::Database;
 
 fn setup_db(data_dir: &Path) -> Database {
-    std::fs::write(
-        data_dir.join("_meta"),
-        "tz: Asia/Tokyo\nview_sync: async\n",
-    )
-    .unwrap();
+    std::fs::write(data_dir.join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
     let mut db = Database::open(data_dir, Some("integration-test")).unwrap();
     ytasky::init::apply_schema(&mut db).unwrap();
     db
@@ -33,7 +29,11 @@ fn test_cli_insert_visible_to_another_handle() {
     db_b.refresh().unwrap();
 
     let tasks = ytasky::db::load_tasks(&mut db_b, "2026-04-19").unwrap();
-    assert_eq!(tasks.len(), 1, "handle B が handle A の insert を refresh 後に参照できる");
+    assert_eq!(
+        tasks.len(),
+        1,
+        "handle B が handle A の insert を refresh 後に参照できる"
+    );
     assert_eq!(tasks[0].title, "共有テスト");
 }
 
@@ -46,29 +46,15 @@ fn test_concurrent_handles_no_duplicate_id() {
     let mut ids = Vec::new();
 
     for i in 0..50 {
-        let id = ytasky::db::insert_task(
-            &mut db_a,
-            "2026-04-19",
-            &format!("A-{i}"),
-            "1",
-            15,
-            None,
-        )
-        .unwrap();
+        let id = ytasky::db::insert_task(&mut db_a, "2026-04-19", &format!("A-{i}"), "1", 15, None)
+            .unwrap();
         ids.push(id);
     }
 
     db_b.refresh().unwrap();
     for i in 0..50 {
-        let id = ytasky::db::insert_task(
-            &mut db_b,
-            "2026-04-19",
-            &format!("B-{i}"),
-            "1",
-            15,
-            None,
-        )
-        .unwrap();
+        let id = ytasky::db::insert_task(&mut db_b, "2026-04-19", &format!("B-{i}"), "1", 15, None)
+            .unwrap();
         ids.push(id);
     }
 
@@ -90,7 +76,11 @@ fn test_concurrent_handles_no_duplicate_id() {
 // ---- handles that write without refreshing first ---------------------------------
 
 fn titles(db: &mut Database, date: &str) -> Vec<String> {
-    ytasky::db::load_tasks(db, date).unwrap().into_iter().map(|t| t.title).collect()
+    ytasky::db::load_tasks(db, date)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect()
 }
 
 /// The TUI, its sync threads, MCP servers and the CLI each hold their own handle.
@@ -115,12 +105,21 @@ fn test_stale_handles_lose_nothing() {
     let mut fresh = Database::open(tmp.path(), Some("fresh")).unwrap();
     let tasks = ytasky::db::load_tasks(&mut fresh, day).unwrap();
     assert_eq!(titles(&mut fresh, day), ["A1", "B1 renamed", "A2"]);
-    assert_eq!(tasks.iter().map(|t| t.sort_order).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(
+        tasks.iter().map(|t| t.sort_order).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
     assert_eq!(tasks[0].actual_start, Some(500));
     assert_eq!(tasks[1].duration_min, 45);
     let backlog = ytasky::db::load_backlog_tasks(&fresh).unwrap();
-    assert_eq!(backlog.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["B2", "B3"]);
-    assert_eq!(backlog.iter().map(|t| t.sort_order).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(
+        backlog.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+        ["B2", "B3"]
+    );
+    assert_eq!(
+        backlog.iter().map(|t| t.sort_order).collect::<Vec<_>>(),
+        [0, 1]
+    );
 }
 
 /// Several processes showing a day for the first time generate its recurring task once.
@@ -128,8 +127,18 @@ fn test_stale_handles_lose_nothing() {
 fn test_recurring_task_is_generated_once() {
     let tmp = TempDir::new().unwrap();
     let mut a = setup_db(tmp.path());
-    ytasky::db::insert_recurrence(&mut a, "毎日", "1", 30, None, "daily", None, "2026-04-01", None)
-        .unwrap();
+    ytasky::db::insert_recurrence(
+        &mut a,
+        "毎日",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-04-01",
+        None,
+    )
+    .unwrap();
     let mut others: Vec<Database> = (0..3)
         .map(|i| Database::open(tmp.path(), Some(&format!("other-{i}"))).unwrap())
         .collect();
@@ -154,7 +163,11 @@ fn test_recurring_task_is_generated_once() {
 
     let mut fresh = Database::open(tmp.path(), Some("fresh")).unwrap();
     for day in 19..30 {
-        assert_eq!(titles(&mut fresh, &format!("2026-04-{day}")), ["毎日"], "4/{day}");
+        assert_eq!(
+            titles(&mut fresh, &format!("2026-04-{day}")),
+            ["毎日"],
+            "4/{day}"
+        );
     }
 }
 

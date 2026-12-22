@@ -1,7 +1,7 @@
+use crate::{db, model};
 use anyhow::{Context, Result, bail};
 use chrono::Local;
 use clap::{Parser, Subcommand};
-use crate::{db, model};
 
 #[derive(Parser)]
 #[command(name = "ytasky", about = "Terminal time-blocking scheduler")]
@@ -371,8 +371,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
         } => {
             // Load the current values and update only the given fields
             db::locked(db, |db| {
-                let task = db::load_task_by_id(db, id)?
-                    .context("タスクが見つからない")?;
+                let task = db::load_task_by_id(db, id)?.context("タスクが見つからない")?;
 
                 let new_title = title.as_deref().unwrap_or(&task.title);
                 let new_category = match &category {
@@ -451,8 +450,7 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             deadline,
         } => {
             let category = db::resolve_category(db, &category)?;
-            let id =
-                db::insert_backlog_task(db, &title, &category, duration, deadline.as_deref())?;
+            let id = db::insert_backlog_task(db, &title, &category, duration, deadline.as_deref())?;
             print_json(&serde_json::json!({ "id": id }));
         }
         Commands::EditBacklog {
@@ -625,7 +623,12 @@ pub fn run(cmd: Commands, db: &mut ybasey::Database) -> Result<()> {
             unreachable!();
         }
         #[cfg(feature = "gcal")]
-        Commands::ImportGcal { from, to, calendar, category } => {
+        Commands::ImportGcal {
+            from,
+            to,
+            calendar,
+            category,
+        } => {
             use chrono::NaiveDate;
             let from_str = from.unwrap_or_else(today);
             let from_date = NaiveDate::parse_from_str(&from_str, "%Y-%m-%d")

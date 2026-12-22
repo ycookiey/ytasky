@@ -234,10 +234,7 @@ fn parse_next_link(link_header: &str) -> Option<String> {
         }
         // Skip a segment without `< >` and try the next rel="next" candidate, so one
         // malformed segment does not discard the valid links after it.
-        if let Some(url) = url_seg
-            .strip_prefix('<')
-            .and_then(|u| u.strip_suffix('>'))
-        {
+        if let Some(url) = url_seg.strip_prefix('<').and_then(|u| u.strip_suffix('>')) {
             return Some(url.to_string());
         }
     }
@@ -278,10 +275,7 @@ mod tests {
     #[test]
     fn parse_retry_after_past_http_date_returns_fallback() {
         // A past date falls back to 5 s
-        assert_eq!(
-            parse_retry_after("Wed, 21 Oct 2000 07:28:00 GMT"),
-            5
-        );
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2000 07:28:00 GMT"), 5);
     }
 
     #[test]

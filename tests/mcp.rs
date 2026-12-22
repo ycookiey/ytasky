@@ -70,8 +70,7 @@ mod mcp_tests {
 
         {
             let mut locked = db.write().await;
-            ytasky::db::insert_task(&mut locked, "2026-04-20", "READ TEST", "1", 15, None)
-                .unwrap();
+            ytasky::db::insert_task(&mut locked, "2026-04-20", "READ TEST", "1", 15, None).unwrap();
         }
 
         {

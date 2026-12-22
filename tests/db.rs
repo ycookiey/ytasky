@@ -7,11 +7,7 @@ use std::path::Path;
 // ---- setup helper ------------------------------------------------------------
 
 fn setup_db(data_dir: &Path) -> ybasey::Database {
-    std::fs::write(
-        data_dir.join("_meta"),
-        "tz: Asia/Tokyo\nview_sync: async\n",
-    )
-    .unwrap();
+    std::fs::write(data_dir.join("_meta"), "tz: Asia/Tokyo\nview_sync: async\n").unwrap();
     let mut db = ybasey::Database::open(data_dir, Some("test-db")).unwrap();
     ytasky::init::apply_schema(&mut db).unwrap();
     db
@@ -218,8 +214,7 @@ fn test_insert_backlog_task_at_head() {
     let tmp = tempfile::tempdir().unwrap();
     let mut db = setup_db(tmp.path());
 
-    let sched_id =
-        ytasky::db::insert_task(&mut db, "2026-04-19", "既存", "1", 30, None).unwrap();
+    let sched_id = ytasky::db::insert_task(&mut db, "2026-04-19", "既存", "1", 30, None).unwrap();
     let bl_id = ytasky::db::insert_backlog_task(&mut db, "挿入", "1", 30, None).unwrap();
 
     ytasky::db::insert_backlog_task_at(&mut db, bl_id, "2026-04-19", 0).unwrap();
@@ -308,10 +303,7 @@ fn test_report_by_title() {
 
     let report = ytasky::db::report_by_title(&db, "2026-04-19").unwrap();
     // Tasks with the same title are summed into one row.
-    let r = report
-        .iter()
-        .find(|r| r.title == "同タイトル")
-        .unwrap();
+    let r = report.iter().find(|r| r.title == "同タイトル").unwrap();
     assert_eq!(r.planned_min, 90);
     // Rows are sorted by planned minutes, largest first.
     assert_eq!(report[0].title, "同タイトル");
@@ -325,9 +317,17 @@ fn test_insert_load_recurrence() {
     let mut db = setup_db(tmp.path());
 
     let id = ytasky::db::insert_recurrence(
-        &mut db, "毎日タスク", "1", 30, None,
-        "daily", None, "2026-01-01", None,
-    ).unwrap();
+        &mut db,
+        "毎日タスク",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-01-01",
+        None,
+    )
+    .unwrap();
     assert!(id > 0);
 
     let recs = ytasky::db::load_recurrences(&db).unwrap();
@@ -342,14 +342,31 @@ fn test_update_recurrence() {
     let mut db = setup_db(tmp.path());
 
     let id = ytasky::db::insert_recurrence(
-        &mut db, "元タイトル", "1", 30, None,
-        "daily", None, "2026-01-01", None,
-    ).unwrap();
+        &mut db,
+        "元タイトル",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-01-01",
+        None,
+    )
+    .unwrap();
 
     ytasky::db::update_recurrence(
-        &mut db, id, "新タイトル", "2", 60, None,
-        "weekly", Some(r#"{"days":[1,3,5]}"#), "2026-01-01", None,
-    ).unwrap();
+        &mut db,
+        id,
+        "新タイトル",
+        "2",
+        60,
+        None,
+        "weekly",
+        Some(r#"{"days":[1,3,5]}"#),
+        "2026-01-01",
+        None,
+    )
+    .unwrap();
 
     let recs = ytasky::db::load_recurrences(&db).unwrap();
     assert_eq!(recs[0].title, "新タイトル");
@@ -362,9 +379,17 @@ fn test_delete_recurrence_cascades() {
     let mut db = setup_db(tmp.path());
 
     let rec_id = ytasky::db::insert_recurrence(
-        &mut db, "週次", "1", 30, None,
-        "weekly", Some(r#"{"days":[1]}"#), "2026-01-01", None,
-    ).unwrap();
+        &mut db,
+        "週次",
+        "1",
+        30,
+        None,
+        "weekly",
+        Some(r#"{"days":[1]}"#),
+        "2026-01-01",
+        None,
+    )
+    .unwrap();
 
     ytasky::db::add_recurrence_exception(&mut db, rec_id, "2026-04-21").unwrap();
 
@@ -376,7 +401,8 @@ fn test_delete_recurrence_cascades() {
         "tasks",
         task_id as u64,
         vec![("recurrence_id".into(), rec_id.to_string())],
-    ).unwrap();
+    )
+    .unwrap();
 
     ytasky::db::delete_recurrence(&mut db, rec_id).unwrap();
 
@@ -397,9 +423,17 @@ fn test_generate_daily_recurring_task() {
     let mut db = setup_db(tmp.path());
 
     ytasky::db::insert_recurrence(
-        &mut db, "毎日", "1", 30, None,
-        "daily", None, "2026-04-01", None,
-    ).unwrap();
+        &mut db,
+        "毎日",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-04-01",
+        None,
+    )
+    .unwrap();
 
     let tasks = ytasky::db::load_tasks(&mut db, "2026-04-19").unwrap();
     assert_eq!(tasks.len(), 1);
@@ -412,9 +446,17 @@ fn test_generate_recurring_task_with_exception() {
     let mut db = setup_db(tmp.path());
 
     let rec_id = ytasky::db::insert_recurrence(
-        &mut db, "毎日", "1", 30, None,
-        "daily", None, "2026-04-01", None,
-    ).unwrap();
+        &mut db,
+        "毎日",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-04-01",
+        None,
+    )
+    .unwrap();
 
     ytasky::db::add_recurrence_exception(&mut db, rec_id, "2026-04-19").unwrap();
 
@@ -428,9 +470,17 @@ fn test_generate_recurring_task_existing_skips() {
     let mut db = setup_db(tmp.path());
 
     ytasky::db::insert_recurrence(
-        &mut db, "毎日", "1", 30, None,
-        "daily", None, "2026-04-01", None,
-    ).unwrap();
+        &mut db,
+        "毎日",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2026-04-01",
+        None,
+    )
+    .unwrap();
 
     ytasky::db::load_tasks(&mut db, "2026-04-19").unwrap();
     // A second load must not generate the task again.
@@ -445,9 +495,17 @@ fn test_generate_weekly_recurring_task() {
 
     // 2026-04-19 is a Sunday, weekday 7 (Monday = 1).
     ytasky::db::insert_recurrence(
-        &mut db, "日曜タスク", "1", 30, None,
-        "weekly", Some(r#"{"days":[7]}"#), "2026-04-01", None,
-    ).unwrap();
+        &mut db,
+        "日曜タスク",
+        "1",
+        30,
+        None,
+        "weekly",
+        Some(r#"{"days":[7]}"#),
+        "2026-04-01",
+        None,
+    )
+    .unwrap();
 
     let tasks = ytasky::db::load_tasks(&mut db, "2026-04-19").unwrap();
     assert_eq!(tasks.len(), 1);
@@ -506,7 +564,10 @@ fn test_query_history_table_filter() {
 
     assert!(tasks_only.len() < all.len() || !all.is_empty());
     for entry in &tasks_only {
-        assert!(entry.contains("tasks"), "entry should mention tasks: {entry}");
+        assert!(
+            entry.contains("tasks"),
+            "entry should mention tasks: {entry}"
+        );
     }
 }
 
@@ -676,9 +737,8 @@ fn test_create_recurrence_from_task() {
     let task_id =
         ytasky::db::insert_task(&mut db, "2026-04-19", "元タスク", "1", 30, None).unwrap();
 
-    let rec_id = ytasky::db::create_recurrence_from_task(
-        &mut db, task_id, "daily", None, None,
-    ).unwrap();
+    let rec_id =
+        ytasky::db::create_recurrence_from_task(&mut db, task_id, "daily", None, None).unwrap();
     assert!(rec_id > 0);
 
     let task = ytasky::db::load_task_by_id(&db, task_id).unwrap().unwrap();
@@ -703,8 +763,12 @@ fn insert_raw_recurrence(
         ("pattern_data", data),
         ("start_date", start),
     ];
-    let fields: Vec<_> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    db.insert("recurrences", ybasey::NewRecord::from(fields)).unwrap();
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    db.insert("recurrences", ybasey::NewRecord::from(fields))
+        .unwrap();
 }
 
 #[test]
@@ -712,10 +776,9 @@ fn test_unusable_recurrences_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let mut db = setup_db(tmp.path());
     let day = "2027-01-05";
-    let id = ytasky::db::insert_recurrence(
-        &mut db, "毎日", "1", 30, None, "daily", None, day, None,
-    )
-    .unwrap();
+    let id =
+        ytasky::db::insert_recurrence(&mut db, "毎日", "1", 30, None, "daily", None, day, None)
+            .unwrap();
 
     let bad = [
         ("weekly", Some("MO,WE"), day, None),
@@ -755,13 +818,20 @@ fn test_unusable_recurrences_are_refused() {
     }
     let recs = ytasky::db::load_recurrences(&db).unwrap();
     assert_eq!(recs.len(), 1);
-    assert_eq!((recs[0].title.as_str(), recs[0].pattern.as_str()), ("毎日", "daily"));
+    assert_eq!(
+        (recs[0].title.as_str(), recs[0].pattern.as_str()),
+        ("毎日", "daily")
+    );
 
     let good = [
         ("daily", Some(r#"{"interval":2}"#), None),
         ("weekly", Some(r#"{"days":[1,7]}"#), Some("2027-03-01")),
         ("monthly", Some(r#"{"days":[1,31]}"#), None),
-        ("monthly", Some(r#"{"days":[5],"setpos":-1,"interval":3}"#), None),
+        (
+            "monthly",
+            Some(r#"{"days":[5],"setpos":-1,"interval":3}"#),
+            None,
+        ),
     ];
     for (pattern, data, end) in good {
         ytasky::db::insert_recurrence(&mut db, "x", "1", 30, None, pattern, data, day, end)
@@ -776,7 +846,15 @@ fn test_unusable_recurrence_leaves_the_others_working() {
     let mut db = setup_db(tmp.path());
     insert_raw_recurrence(&mut db, "壊れた規則", "weekly", "MO,WE", "2027-01-01");
     ytasky::db::insert_recurrence(
-        &mut db, "毎日", "1", 30, None, "daily", None, "2027-01-01", None,
+        &mut db,
+        "毎日",
+        "1",
+        30,
+        None,
+        "daily",
+        None,
+        "2027-01-01",
+        None,
     )
     .unwrap();
     ytasky::db::insert_task(&mut db, "2027-01-05", "予定", "1", 30, None).unwrap();
@@ -786,7 +864,10 @@ fn test_unusable_recurrence_leaves_the_others_working() {
     assert_eq!(titles, ["予定", "毎日"]);
     let warnings = ytasky::recurrence::rule_warnings(&db).unwrap();
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("壊れた規則") && warnings[0].contains("MO,WE"), "{warnings:?}");
+    assert!(
+        warnings[0].contains("壊れた規則") && warnings[0].contains("MO,WE"),
+        "{warnings:?}"
+    );
 }
 
 // ---- work past midnight ------------------------------------------------------
@@ -829,10 +910,9 @@ fn test_actual_time_past_midnight_is_counted() {
 
 /// A daily rule and the id of its task on the day.
 fn setup_daily(db: &mut ybasey::Database, day: &str) -> (i64, i64) {
-    let rule = ytasky::db::insert_recurrence(
-        db, "毎日", "1", 30, None, "daily", None, "2027-01-01", None,
-    )
-    .unwrap();
+    let rule =
+        ytasky::db::insert_recurrence(db, "毎日", "1", 30, None, "daily", None, "2027-01-01", None)
+            .unwrap();
     (rule, ytasky::db::load_tasks(db, day).unwrap()[0].id)
 }
 
@@ -859,7 +939,8 @@ fn test_deleted_day_of_a_recurrence_stays_deleted() {
     // Undo brings the day back in full, redo removes it again
     let id = ytasky::db::load_tasks(&mut db, "2027-01-06").unwrap()[0].id;
     let mut undo = UndoManager::new();
-    undo.execute_command(&mut db, Box::new(DeleteTaskCommand::new(id))).unwrap();
+    undo.execute_command(&mut db, Box::new(DeleteTaskCommand::new(id)))
+        .unwrap();
     assert_eq!(count(&mut db, "2027-01-06"), 0);
     undo.undo(&mut db).unwrap();
     assert_eq!(count(&mut db, "2027-01-06"), 1);

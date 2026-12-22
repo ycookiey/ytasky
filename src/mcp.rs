@@ -420,8 +420,15 @@ impl YtaskyMcpServer {
         let fixed = params.fixed_start.map(|s| parse_time(&s)).transpose()?;
         let mut db = self.db().await?;
         let category = category(&db, &params.category)?;
-        let id = db::insert_task(&mut db, &date, &params.title, &category, params.duration, fixed)
-            .map_err(db_err)?;
+        let id = db::insert_task(
+            &mut db,
+            &date,
+            &params.title,
+            &category,
+            params.duration,
+            fixed,
+        )
+        .map_err(db_err)?;
         ok_json(json!({ "id": id, "date": date }))
     }
 
@@ -449,8 +456,15 @@ impl YtaskyMcpServer {
                 None => task.fixed_start,
             };
 
-            db::update_task(db, params.id, new_title, new_category, new_duration, new_fixed)
-                .map_err(db_err)?;
+            db::update_task(
+                db,
+                params.id,
+                new_title,
+                new_category,
+                new_duration,
+                new_fixed,
+            )
+            .map_err(db_err)?;
             Ok(())
         })
         .await?;
@@ -562,8 +576,14 @@ impl YtaskyMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let mut db = self.db().await?;
         let category = category(&db, &params.category)?;
-        let id = db::insert_backlog_task(&mut db, &params.title, &category, params.duration, params.deadline.as_deref())
-            .map_err(db_err)?;
+        let id = db::insert_backlog_task(
+            &mut db,
+            &params.title,
+            &category,
+            params.duration,
+            params.deadline.as_deref(),
+        )
+        .map_err(db_err)?;
         ok_json(json!({ "id": id }))
     }
 
@@ -591,8 +611,16 @@ impl YtaskyMcpServer {
                 None => task.deadline.as_deref(),
             };
 
-            db::update_task_with_deadline(db, params.id, new_title, new_category, new_duration, task.fixed_start, new_deadline)
-                .map_err(db_err)?;
+            db::update_task_with_deadline(
+                db,
+                params.id,
+                new_title,
+                new_category,
+                new_duration,
+                task.fixed_start,
+                new_deadline,
+            )
+            .map_err(db_err)?;
             Ok(())
         })
         .await?;

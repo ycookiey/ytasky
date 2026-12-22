@@ -86,8 +86,7 @@ pub fn parse_recurrence_rules(
         }
     }
 
-    let body = rrule_line
-        .ok_or_else(|| RruleError::Invalid("RRULE 行が無い".into()))?;
+    let body = rrule_line.ok_or_else(|| RruleError::Invalid("RRULE 行が無い".into()))?;
     let parts = split_rule_parts(body)?;
 
     let mut parsed = ParsedRecurrence::default();
@@ -141,7 +140,9 @@ pub fn parse_recurrence_rules(
         .transpose()?;
 
     if parts.contains_key("BYWEEKNO") || parts.contains_key("BYYEARDAY") {
-        return Err(RruleError::Unsupported(format!("FREQ={freq} BYWEEKNO/BYYEARDAY")));
+        return Err(RruleError::Unsupported(format!(
+            "FREQ={freq} BYWEEKNO/BYYEARDAY"
+        )));
     }
 
     // COUNT needs the numeric interval with a default of 1, so that interval=1 stored as
@@ -161,7 +162,9 @@ pub fn parse_recurrence_rules(
         }
         "WEEKLY" => {
             if parts.contains_key("BYMONTHDAY") || parts.contains_key("BYMONTH") {
-                return Err(RruleError::Unsupported("WEEKLY + BYMONTHDAY/BYMONTH".into()));
+                return Err(RruleError::Unsupported(
+                    "WEEKLY + BYMONTHDAY/BYMONTH".into(),
+                ));
             }
             parsed.pattern = "weekly".into();
             parsed.pattern_data.interval = interval;
@@ -236,7 +239,13 @@ pub fn parse_recurrence_rules(
     parsed.end_date = if let Some(d) = until_date {
         Some(d)
     } else if let Some(n) = count {
-        compute_end_from_count(&parsed.pattern, &parsed.pattern_data, start_date, n, interval_step)
+        compute_end_from_count(
+            &parsed.pattern,
+            &parsed.pattern_data,
+            start_date,
+            n,
+            interval_step,
+        )
     } else {
         None
     };
@@ -335,7 +344,9 @@ fn parse_byday_with_prefix(byday: &str) -> Result<(Vec<u8>, Option<i8>), RruleEr
         days.push(day);
     }
     if mixed {
-        return Err(RruleError::Unsupported("MONTHLY BYDAY の N プレフィックス混在".into()));
+        return Err(RruleError::Unsupported(
+            "MONTHLY BYDAY の N プレフィックス混在".into(),
+        ));
     }
     Ok((days, last_prefix))
 }
@@ -441,11 +452,7 @@ mod tests {
 
     #[test]
     fn weekly_interval_2_tuesday() {
-        let r = parse(
-            &["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU"],
-            d(2026, 5, 16),
-        )
-        .unwrap();
+        let r = parse(&["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU"], d(2026, 5, 16)).unwrap();
         assert_eq!(r.pattern, "weekly");
         assert_eq!(r.pattern_data.interval, Some(2));
         assert_eq!(r.pattern_data.days, Some(vec![2]));
@@ -475,11 +482,7 @@ mod tests {
 
     #[test]
     fn monthly_byday_bysetpos() {
-        let r = parse(
-            &["RRULE:FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2"],
-            d(2026, 5, 16),
-        )
-        .unwrap();
+        let r = parse(&["RRULE:FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2"], d(2026, 5, 16)).unwrap();
         assert_eq!(r.pattern_data.days, Some(vec![2]));
         assert_eq!(r.pattern_data.setpos, Some(2));
     }
@@ -499,11 +502,7 @@ mod tests {
 
     #[test]
     fn until_extracts_end_date() {
-        let r = parse(
-            &["RRULE:FREQ=DAILY;UNTIL=20261231T000000Z"],
-            d(2026, 5, 16),
-        )
-        .unwrap();
+        let r = parse(&["RRULE:FREQ=DAILY;UNTIL=20261231T000000Z"], d(2026, 5, 16)).unwrap();
         assert_eq!(r.end_date, Some(d(2026, 12, 31)));
     }
 
@@ -517,11 +516,7 @@ mod tests {
     #[test]
     fn count_extracts_end_date_weekly() {
         // COUNT=10, FREQ=WEEKLY;BYDAY=MO,WE -> 5 weeks
-        let r = parse(
-            &["RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10"],
-            d(2026, 5, 16),
-        )
-        .unwrap();
+        let r = parse(&["RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10"], d(2026, 5, 16)).unwrap();
         // same weekday 5 weeks later = 2026-05-16 + 5*7 = 2026-06-20
         assert_eq!(r.end_date, Some(d(2026, 6, 20)));
     }
@@ -543,10 +538,7 @@ mod tests {
     #[test]
     fn rdate_parsed() {
         let r = parse(
-            &[
-                "RRULE:FREQ=DAILY",
-                "RDATE:20260601,20260615",
-            ],
+            &["RRULE:FREQ=DAILY", "RDATE:20260601,20260615"],
             d(2026, 5, 16),
         )
         .unwrap();
@@ -561,11 +553,7 @@ mod tests {
 
     #[test]
     fn unsupported_byweekno() {
-        let err = parse(
-            &["RRULE:FREQ=WEEKLY;BYWEEKNO=1,2;BYDAY=MO"],
-            d(2026, 5, 16),
-        )
-        .unwrap_err();
+        let err = parse(&["RRULE:FREQ=WEEKLY;BYWEEKNO=1,2;BYDAY=MO"], d(2026, 5, 16)).unwrap_err();
         assert!(matches!(err, RruleError::Unsupported(_)));
     }
 
@@ -623,11 +611,7 @@ mod tests {
             .map(|i| format!("2026{:02}{:02}", (i / 28) + 1, (i % 28) + 1))
             .collect();
         let exdate_line = format!("EXDATE:{}", dates.join(","));
-        let err = parse(
-            &["RRULE:FREQ=DAILY", exdate_line.as_str()],
-            d(2026, 5, 16),
-        )
-        .unwrap_err();
+        let err = parse(&["RRULE:FREQ=DAILY", exdate_line.as_str()], d(2026, 5, 16)).unwrap_err();
         assert!(matches!(err, RruleError::Invalid(_)));
     }
 
@@ -640,11 +624,7 @@ mod tests {
     #[test]
     fn interval_above_u8_max_is_unsupported() {
         // RFC 5545 allows 256, but it does not fit ytasky's u8, so Unsupported
-        let err = parse(
-            &["RRULE:FREQ=DAILY;INTERVAL=256"],
-            d(2026, 5, 16),
-        )
-        .unwrap_err();
+        let err = parse(&["RRULE:FREQ=DAILY;INTERVAL=256"], d(2026, 5, 16)).unwrap_err();
         match err {
             RruleError::Unsupported(msg) => assert!(msg.contains("INTERVAL=256")),
             other => panic!("expected Unsupported, got {other:?}"),

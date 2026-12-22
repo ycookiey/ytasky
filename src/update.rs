@@ -52,10 +52,7 @@ fn kill_mcp_processes() -> usize {
             continue;
         }
         // Only processes with an `mcp` argument (TUI/CLI processes are left alone).
-        let is_mcp = proc_
-            .cmd()
-            .iter()
-            .any(|arg| arg.to_string_lossy() == "mcp");
+        let is_mcp = proc_.cmd().iter().any(|arg| arg.to_string_lossy() == "mcp");
         if is_mcp && proc_.kill() {
             count += 1;
         }

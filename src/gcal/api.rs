@@ -61,16 +61,13 @@ pub fn list_events(
     for page in 0..MAX_PAGES {
         let pt = page_token.clone();
         let resp = send_with_retry(|| {
-            let mut req = client
-                .get(&url)
-                .bearer_auth(access_token)
-                .query(&[
-                    ("timeMin", time_min_rfc3339),
-                    ("timeMax", time_max_rfc3339),
-                    ("singleEvents", if single_events { "true" } else { "false" }),
-                    ("maxResults", max_results.as_str()),
-                    ("showDeleted", "false"),
-                ]);
+            let mut req = client.get(&url).bearer_auth(access_token).query(&[
+                ("timeMin", time_min_rfc3339),
+                ("timeMax", time_max_rfc3339),
+                ("singleEvents", if single_events { "true" } else { "false" }),
+                ("maxResults", max_results.as_str()),
+                ("showDeleted", "false"),
+            ]);
             if let Some(ref t) = pt {
                 req = req.query(&[("pageToken", t.as_str())]);
             }
@@ -131,15 +128,12 @@ pub fn list_event_instances(
     for page in 0..MAX_PAGES {
         let pt = page_token.clone();
         let resp = send_with_retry(|| {
-            let mut req = client
-                .get(&url)
-                .bearer_auth(access_token)
-                .query(&[
-                    ("timeMin", time_min_rfc3339),
-                    ("timeMax", time_max_rfc3339),
-                    ("maxResults", max_results.as_str()),
-                    ("showDeleted", "false"),
-                ]);
+            let mut req = client.get(&url).bearer_auth(access_token).query(&[
+                ("timeMin", time_min_rfc3339),
+                ("timeMax", time_max_rfc3339),
+                ("maxResults", max_results.as_str()),
+                ("showDeleted", "false"),
+            ]);
             if let Some(ref t) = pt {
                 req = req.query(&[("pageToken", t.as_str())]);
             }
@@ -171,9 +165,7 @@ pub fn list_event_instances(
             _ => return Ok(all),
         }
         if page + 1 == MAX_PAGES {
-            bail!(
-                "events.instances がページネーション上限 ({MAX_PAGES} ページ) に到達"
-            );
+            bail!("events.instances がページネーション上限 ({MAX_PAGES} ページ) に到達");
         }
     }
     Ok(all)

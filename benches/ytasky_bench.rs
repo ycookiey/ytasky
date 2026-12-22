@@ -1,4 +1,4 @@
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use std::path::Path;
 use tempfile::TempDir;
 use ybasey::Database;
@@ -21,8 +21,7 @@ fn bench_insert_task(c: &mut Criterion) {
                 (dir, db)
             },
             |(_dir, mut db)| {
-                ytasky::db::insert_task(&mut db, "2026-04-19", "bench task", "1", 30, None)
-                    .unwrap()
+                ytasky::db::insert_task(&mut db, "2026-04-19", "bench task", "1", 30, None).unwrap()
             },
         )
     });
@@ -34,15 +33,8 @@ fn bench_load_tasks(c: &mut Criterion) {
     let dir = TempDir::new().unwrap();
     let mut db = setup_db(dir.path());
     for i in 0..100 {
-        ytasky::db::insert_task(
-            &mut db,
-            "2026-04-19",
-            &format!("task {i}"),
-            "1",
-            15,
-            None,
-        )
-        .unwrap();
+        ytasky::db::insert_task(&mut db, "2026-04-19", &format!("task {i}"), "1", 15, None)
+            .unwrap();
     }
 
     c.bench_function("load_tasks_100", |b| {
@@ -102,18 +94,11 @@ fn bench_dir_listing_22000(c: &mut Criterion) {
     let n = 22_000usize;
     for i in 0..n {
         let p = dir.path().join(format!("{i:05}.txt"));
-        std::fs::File::create(&p)
-            .unwrap()
-            .write_all(b"x")
-            .unwrap();
+        std::fs::File::create(&p).unwrap().write_all(b"x").unwrap();
     }
 
     c.bench_function("dir_listing_22000", |b| {
-        b.iter(|| {
-            std::fs::read_dir(dir.path())
-                .unwrap()
-                .count()
-        })
+        b.iter(|| std::fs::read_dir(dir.path()).unwrap().count())
     });
 }
 
